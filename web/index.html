@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body>
+<style>
+body {
+    margin: 0;
+    padding: 0;
+}
+</style>
+<div id="container"></div>
+<!-- <script src="https://unpkg.com/@ruffle-rs/ruffle"></script> -->
+<script src="ruffle-0.8.0-web-selfhosted/ruffle.js"></script>
+<script>
+window.addEventListener('DOMContentLoaded', () => {
+    let player = RufflePlayer.newest().createPlayer();
+    let container = document.getElementById('container');
+    container.appendChild(player);
+    player.ruffle().load({
+        url: '5148.swf',
+        autoplay: 'on',
+        unmuteOverlay: false,
+        preferredRenderer: 'canvas',
+        quality: 'low',
+        deviceFontRenderer: 'embeded',
+        fontSources: [
+            'font/Arial.ttf',
+            'font/Arial Bold.ttf'
+        ],
+        defaultFonts: {
+            sans: ['Arial']
+        }
+    });
+    window.ruffle = player.ruffle();
+});
+</script>
+</body>
+</html>
