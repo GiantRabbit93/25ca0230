@@ -1,3 +1,4 @@
+import torch
 from .utils import detect_sparse
 
 width, height = 25, 32
@@ -15,3 +16,7 @@ def detect(image):
 def count(image):
     min_x, min_y, max_x, max_y, score, group = detect(image)
     return len(min_x)
+def find(image):
+    min_x, min_y, max_x, max_y, _, _ = detect(image)
+    xyxy = torch.stack((min_x, min_y, max_x, max_y), -1).tolist()
+    return xyxy[0] if len(xyxy) > 0 else None

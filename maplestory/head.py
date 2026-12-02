@@ -23,19 +23,19 @@ def find(image):
     return xyxy[0] if len(xyxy) > 0 else None
 def hp(image):
     empty = image[25:25+1, 124:124+100, 1] > 127
-    return 1 - empty.sum()/empty.numel()
+    return (1 - empty.sum()/empty.numel()).item()
 def mp(image):
     empty = image[25:25+1, 277:277+100, 0] > 127
-    return 1 - empty.sum()/empty.numel()
+    return (1 - empty.sum()/empty.numel()).item()
 def exp(image):
     empty = image[25:25+1, 428:428+100, 2] > 127
-    return 1 - empty.sum()/empty.numel()
+    return (1 - empty.sum()/empty.numel()).item()
 def potion_empty(image):
     correlation = dense_ncc_2d(image[60:60+13, 124:124+32, 0].div(255), target_potion_empty[..., 0].div(255).to(image.device))
-    return correlation[0, 0, 0] > .95
+    return (correlation[0, 0, 0] > .95).item()
 def portal_scroll_empty(image):
     correlation = dense_ncc_2d(image[60:60+13, 204:204+32, 0].div(255), target_portal_scroll_empty[..., 0].div(255).to(image.device))
-    return correlation[0, 0, 0] > .95
+    return (correlation[0, 0, 0] > .95).item()
 def frail(image):
     correlation = dense_ncc_2d(image[8:8+20, 124:124+100, 0].div(255), target_frail[..., 0].div(255).to(image.device))
-    return correlation.max() > .95
+    return (correlation.max() > .95).item()

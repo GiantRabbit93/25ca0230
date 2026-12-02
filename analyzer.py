@@ -1,0 +1,300 @@
+# python
+from time import monotonic
+# torch
+import torch
+from torch.multiprocessing import current_process
+# tensorboard
+from torch.utils.tensorboard import SummaryWriter
+# maplestory
+from maplestory import character, money, equipment, head, town, damage, window
+# maplestory
+from environment import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT
+def analyzed_to_reward(analyzed):
+    sum_picked_loot = sum(analyzed['picked_loot'])
+    reward = torch.zeros(analyzed['length'], dtype=torch.float)
+    reward += torch.tensor(analyzed['picked_loot']) #[0, +]
+    reward += torch.tensor(analyzed['effected_potion']) #[-1, 1]
+    reward += torch.tensor(analyzed['effected_attacking']) #[-1, +]
+    reward += torch.tensor(analyzed['acted']).sub(.5).mul(.02) #[-.01, .01]
+    reward += torch.tensor(analyzed['moving_distance']).sub(.5).mul(.02) #[-.01, .01]
+    reward += torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.1) #[0, .1]
+    reward[-1] += int(analyzed['empty_potion']) #[0, 1]
+    reward[-1] -= int(analyzed['teleported']) #[0, 1]
+    reward[-1] -= int(analyzed['dead'])*sum_picked_loot*.5
+    return reward
+def xyxy_center_distance(source_xyxy, target_xyxy):
+    if len(source_xyxy) == 0 or len(target_xyxy) == 0:
+        return None
+    source_xy = source_xyxy[:, 0::2] + (source_xyxy[:, 2::2] - source_xyxy[:, 0::2])/2
+    target_xy = target_xyxy[:, 0::2] + (target_xyxy[:, 2::2] - target_xyxy[:, 0::2])/2
+    return torch.cdist(source_xy, target_xy)
+def xyxy_interpolate(sequence):
+    linspace = lambda start, end, num: [round(start + (end - start)/(num - 1)*t) for t in range(num)] if num > 1 else [start]*num
+    sequence = sequence.copy()
+    start_xyxy = None
+    start = None
+    length = len(sequence)
+    t = 0
+    while t < length:
+        if sequence[t] is not None and start is None:
+            start_xyxy = sequence[t]
+        elif sequence[t] is None and start is None:
+            start = t
+        elif sequence[t] is not None and start is not None and start_xyxy is not None:
+            #print(start, t)
+            end_xyxy = sequence[t]
+            start_min_x, start_min_y, start_max_x, start_max_y = start_xyxy
+            end_min_x, end_min_y, end_max_x, end_max_y = end_xyxy
+            min_x = linspace(start_min_x, end_min_x, t - start)
+            min_y = linspace(start_min_y, end_min_y, t - start)
+            max_x = linspace(start_max_x, end_max_x, t - start)
+            max_y = linspace(start_max_y, end_max_y, t - start)
+            for i in range(t - start):
+                sequence[start + i] = [min_x[i], min_y[i], max_x[i], max_y[i]]
+            start = None
+        elif sequence[t] is not None and start is not None and start_xyxy is None:
+            for i in range(t - start):
+                sequence[start + i] = sequence[t].copy()
+            start = None
+        t += 1
+    return sequence
+def analysis(state, action, device):
+    length = len(state)
+    character_xyxy_list = list()
+    money_detected_list = list()
+    equipment_detected_list = list()
+    for t in range(length):
+        device_state = state[t].to(device)
+        character_xyxy_list.append(character.find(device_state))
+        money_detected_list.append(money.detect(device_state))
+        equipment_detected_list.append(equipment.detect(device_state))
+    interpolated_character_xyxy_list = [torch.tensor([xyxy] if xyxy is not None else [], dtype=torch.float) for xyxy in xyxy_interpolate(character_xyxy_list)]
+    # 拾ったゴールド
+    money_xyxy_list = []
+    money_confidence_list = []
+    equipment_xyxy_list = []
+    equipment_confidence_list = []
+    loot_xyxy_list = []
+    loot_confidence_list = []
+    for t in range(length):
+        money_min_x, money_min_y, money_max_x, money_max_y, money_confidence, _ = money_detected_list[t]
+        money_xyxy = torch.stack((money_min_x, money_min_y, money_max_x, money_max_y), -1).cpu()
+        money_xyxy_list.append(money_xyxy)
+        money_confidence_list.append(money_confidence)
+        equipment_min_x, equipment_min_y, equipment_max_x, equipment_max_y, equipment_confidence, _ = equipment_detected_list[t]
+        equipment_xyxy = torch.stack((equipment_min_x, equipment_min_y, equipment_max_x, equipment_max_y), -1).cpu()
+        equipment_xyxy_list.append(equipment_xyxy)
+        equipment_confidence_list.append(equipment_confidence)
+        loot_xyxy_list.append(torch.cat((money_xyxy, equipment_xyxy)))
+        loot_confidence_list.append(torch.cat((money_confidence, equipment_confidence)))
+    loot_confidence_mean_list = [confidence.mean() if len(confidence) else 0 for confidence in loot_confidence_list]
+    character_loot_count_list = []
+    for t in range(length):
+        if len(loot_xyxy_list[t]) > 0 and len(interpolated_character_xyxy_list[t]):
+            character_loot_count_list.append(xyxy_center_distance(loot_xyxy_list[t], interpolated_character_xyxy_list[t]).lt(60).sum().item())
+        else:
+            character_loot_count_list.append(0)
+    picked_loot_list = [0]*(length - 1)
+    for t in range(1, length - 1):
+        if action[t - 1, PICKUP]:
+            previous_loot = character_loot_count_list[t - 1]
+            for current_loot_scope in range(3):
+                if t + current_loot_scope >= length - 1:
+                    break
+                if action[t + current_loot_scope, PICKUP]:
+                    break
+            current_loot = torch.tensor(character_loot_count_list[t:min(length, t + current_loot_scope + 1)], dtype=torch.float)
+            current_loot_confidence = torch.tensor(loot_confidence_mean_list[t:min(length, t + current_loot_scope + 1)], dtype=torch.float)
+            picked_loot = previous_loot - (current_loot*current_loot_confidence).mean().round().int().item()
+            #print(t, previous_loot, current_loot, current_loot_confidence, (current_loot*current_loot_confidence).mean().round(), picked_loot)
+            if picked_loot < 0:
+                continue
+            picked_loot_list[t - 1] += picked_loot
+    # 動作した
+    acted_list = action.sum(dim=1).clamp(0, 1).tolist()
+    # 町に戻った
+    in_town = town.is_current(device_state)
+    # 死亡した
+    dead = in_town and head.frail(device_state)
+    # 転送した
+    teleported = in_town and head.portal_scroll_empty(device_state)
+    # 有効か、無駄な回復
+    effected_potion_list = list()
+    for t in range(length - 1):
+        effected_potion = 0
+        if action[t, POTION]:
+            current_hp = head.hp(state[t])
+            if current_hp > .95:
+                effected_potion = -1
+            else:
+                effected_potion = 1
+        effected_potion_list.append(effected_potion)
+    # ポーションが使い切った
+    empty_potion = head.potion_empty(device_state)
+    # 有効か、無駄な攻撃
+    damage_xyxy_list = [damage.find(state) for state in state]
+    damage_count_list = [damage_xyxy and len(damage_xyxy) or 0 for damage_xyxy in damage_xyxy_list]
+    effected_attacking_list = list()
+    attack_effecting_scope = 4
+    damage_count_per_monster = 3
+    for t in range(length - 1):
+        effected_attacking = 0
+        if action[t, ATTACK]:
+            effected_damage_sum = sum(damage_count_list[t:t+attack_effecting_scope])
+            if effected_damage_sum > 0:
+                effected_attacking = effected_damage_sum/attack_effecting_scope/damage_count_per_monster
+            else:
+                effected_attacking = -1
+        effected_attacking_list.append(effected_attacking)
+    # 有効か、無効な移動
+    moving_distance_list = list()
+    for t in range(length - 1):
+        current_xyxy = interpolated_character_xyxy_list[t]
+        next_xyxy = interpolated_character_xyxy_list[t + 1]
+        if len(current_xyxy) == 0 or len(next_xyxy) == 0:
+            moving_distance = 0
+        else:
+            moving_distance = xyxy_center_distance(current_xyxy, next_xyxy).clamp(0, 25).div(25).item()
+        moving_distance_list.append(moving_distance)
+    # 発見した距離
+    discovered_area_difference_list = list()
+    discovered = torch.zeros(window.height, window.width, dtype=torch.bool)
+    last_discovered = torch.zeros(window.height, window.width, dtype=torch.bool)
+    for t in range(length - 1):
+        discovered_area_difference = 0
+        if len(interpolated_character_xyxy_list[t]) > 0:
+            min_x, min_y, max_x, max_y = interpolated_character_xyxy_list[t][0].int().cpu().tolist()
+            discovered[min_y:max_y, min_x:max_x] = True
+            discovered_area_difference = (discovered.sum() - last_discovered.sum()).item()
+            last_discovered[:] = discovered
+        discovered_area_difference_list.append(discovered_area_difference)
+    return dict(
+        length=length - 1,
+        acted=acted_list,
+        in_town=in_town,
+        dead=dead,
+        teleported=teleported,
+        picked_loot=picked_loot_list,
+        effected_potion=effected_potion_list,
+        empty_potion=empty_potion,
+        effected_attacking=effected_attacking_list,
+        moving_distance=moving_distance_list,
+        discovered_area_difference=discovered_area_difference_list,
+        detection=dict(
+            character_xyxy=character_xyxy_list,
+            interpolated_character_xyxy=interpolated_character_xyxy_list,
+            money_xyxy=money_xyxy_list,
+            money_confidence=money_confidence_list,
+            equipment_xyxy=equipment_xyxy_list,
+            equipment_confidence=equipment_confidence_list,
+            loot_xyxy=loot_xyxy_list,
+            loot_confidence=loot_confidence_list,
+            loot_confidence_mean=loot_confidence_mean_list,
+            character_loot_count=character_loot_count_list,
+        )
+    )
+def worker(**kwargs):
+    assert 'input_episode_queue' in kwargs
+    assert 'output_episode_queue' in kwargs
+    assert 'device' in kwargs
+    assert 'log_dir' in kwargs
+    assert 'message_queue' in kwargs
+    process = current_process()
+    def message_log(message):
+        kwargs['message_queue'].put(f'[analyzer] pid={process.pid} {message}')
+    def main():
+        message_log(f'starting analyzer process')
+        episode_count = 0
+        with SummaryWriter(f'{kwargs['log_dir']}') as writer:
+            start = monotonic()
+            while True:
+                episode = kwargs['input_episode_queue'].get()
+                if episode is None:
+                    message_log(f'episode is None, exiting worker')
+                    kwargs['message_queue'].put(None)
+                    break
+                elapsed = monotonic() - start
+                episode_worker_id = episode['worker_id']
+                episode_length = len(episode['state'])
+                episode_stem = episode['stem']
+                episode_state = episode['state'].to(kwargs['device'])
+                episode_action = episode['action']
+                episode_elapsed = episode['elapsed']
+                message_log(f'episode received stem={episode_stem} elapsed={elapsed:.6f}')
+
+                analyzed = analysis(
+                    state=episode_state,
+                    action=episode_action,
+                    device=kwargs['device']
+                )
+                sum_picked_loot = sum(analyzed['picked_loot'])
+                sum_effected_attacking = sum(analyzed['effected_attacking'])
+                sum_moving_distance = sum(analyzed['moving_distance'])
+                sum_discovered_area_difference = sum(analyzed['discovered_area_difference'])
+                message_log(
+                    f'episode analyzed'
+                    +' '+f'episode_worker_id={episode_worker_id}'
+                    +' '+f'episode_stem={episode_stem}'
+                    +' '+f'episode_length={episode_length}'
+                    +' '+f'sum_picked_loot={sum_picked_loot}'
+                    +' '+f'sum_effected_attacking={sum_effected_attacking}'
+                    +' '+f'sum_moving_distance={sum_moving_distance}'
+                    +' '+f'sum_discovered_area_difference={sum_discovered_area_difference}'
+                    +' '+f'dead={analyzed['dead']}'
+                    +' '+f'teleported={analyzed['teleported']}'
+                )
+                episode_reward = analyzed_to_reward(analyzed)
+                kwargs['output_episode_queue'].put(dict(
+                    stem=episode_stem,
+                    state=episode_state,
+                    action=episode_action,
+                    elapsed=episode_elapsed,
+                    reward=episode_reward
+                ))
+                writer.add_scalar('analyzer/sum_picked_loot', sum_picked_loot, episode_count)
+                writer.add_scalar('analyzer/sum_effected_attacking', sum_effected_attacking, episode_count)
+                writer.add_scalar('analyzer/sum_moving_distance', sum_moving_distance, episode_count)
+                writer.add_scalar('analyzer/sum_discovered_area_difference', sum_discovered_area_difference, episode_count)
+                writer.add_scalar('analyzer/dead', analyzed['dead'], episode_count)
+                writer.add_scalar('analyzer/teleported', analyzed['teleported'], episode_count)
+                episode_count += 1
+        message_log(f'stopping analyzer process')
+    main()
+if __name__ == '__main__':
+    # python
+    from pathlib import Path
+    # torch
+    from torch.multiprocessing import Queue, Process
+    device = torch.device('cuda')
+    environment_episode_queue = Queue()
+    analyzed_episode_queue = Queue()
+    message_queue = Queue()
+    stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('train').glob('episode-*.pth'))]
+
+    analyzer_process = Process(target=worker, kwargs=dict(
+        input_episode_queue=environment_episode_queue,
+        output_episode_queue=analyzed_episode_queue,
+        device=device,
+        log_dir=Path('log/analyzer'),
+        message_queue=message_queue
+    ))
+    try:
+        analyzer_process.start()
+        for stem in stem_list[:3]:
+            episode_path = f'train/episode-{stem}.pth'
+            print(episode_path)
+            episode = torch.load(episode_path)
+            environment_episode_queue.put(dict(
+                worker_id=-1,
+                stem=stem,
+                state=episode['state'],
+                action=episode['action'],
+                elapsed=episode['elapsed']
+            ))
+            print(analyzed_episode_queue.get())
+            while not message_queue.empty():
+                print(message_queue.get())
+        environment_episode_queue.put(None)
+    finally:
+        analyzer_process.join()
+        analyzer_process.terminate()
