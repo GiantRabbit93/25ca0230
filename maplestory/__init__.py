@@ -9,7 +9,7 @@ from . import portal
 from . import town
 from . import merchant
 from . import outskirts
-from . import monster_under_attack
+from . import damage
 from . import character_under_attack
 from . import utils
 from . import episode

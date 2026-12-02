@@ -8,13 +8,15 @@ from PIL import Image
 from PIL.ImageTk import PhotoImage
 from time import monotonic
 from datetime import datetime
-from queue import Empty
+import traceback
 # pytorch
 import torch
 from torch.distributions import Bernoulli, Independent
 from torch.multiprocessing import Process, Event, Queue, Value, Lock, current_process
 # torchvision
 from torchvision.transforms.functional import pil_to_tensor, to_pil_image
+# tensorboard
+from torch.utils.tensorboard import SummaryWriter
 # playwright
 from playwright.async_api import async_playwright
 # maplestory
@@ -35,6 +37,7 @@ def worker(**kwargs):
     page = None
     cdp_session = None
     condition = Condition()
+    episode_count = 0
     def message_log(message):
         kwargs['message_queue'].put(f'[enviroment] pid={process.pid} {message}')
     async def character_from_town_to_outskirts():
@@ -71,82 +74,123 @@ def worker(**kwargs):
                 await page.keyboard.up('ArrowUp')
                 await sleep(1)
     async def to_welcome():
+        tried_count = 0
         while not kwargs['stop'].is_set():
             try:
-                message_log('waiting for welcome screen')
+                message_log(f'waiting for welcome tried_count={tried_count}')
                 await wait_for(lambda: maplestory.welcome.is_current(state.to(kwargs['device'])), 3)
                 await page.mouse.click(0, 0)
                 break
             except:
                 await page.mouse.click(0, 0)
+                tried_count += 1
+            if tried_count > 5:
+                await page.reload()
+                tried_count = 0
     async def actor():
-        nonlocal model_state_version
-        while not kwargs['stop'].is_set():
-            try :
-                with kwargs['model_state_lock']:
-                    if kwargs['model_state_version'].value != model_state_version:
-                        model.load_state_dict(kwargs['model_state_dict'])
-                        model_state_version = kwargs['model_state_version'].value
-                        message_log('model updated')
-                hidden = None
-                await to_welcome()
-                await page.mouse.click(*maplestory.welcome.play_button)
-                await wait_for(lambda: maplestory.town.is_current(state.to(kwargs['device'])))
-                await character_from_town_to_outskirts()
-                step = 0
-                state_list = []
-                action_list = []
-                elapsed_list = []
-                last = monotonic()
-                while not kwargs['stop'].is_set():
-                    async with condition: await condition.wait()
-                    device_state = state.to(kwargs['device'])
-                    if step >= 500:
-                        message_log('step limit reached')
-                        break
-                    elif maplestory.town.is_current(device_state):
-                        message_log('character returned to town')
-                        break
-                    else:
-                        with torch.no_grad():
-                            state_features, hidden = model['encoder'](device_state[None, None], hidden)
-                            dist = Independent(Bernoulli(logits=model['actor'](state_features)), 1)
-                        action = dist.sample()[0, 0]
-                        for act in ACTION:
-                            key = KEY[act]
-                            press = action[act]
-                            if press and act in (POTION, TELEPORT):
-                                await page.keyboard.press(key)
-                            elif press:
-                                await page.keyboard.down(key)
-                            else:
-                                await page.keyboard.up(key)
-                    elapsed = monotonic() - last
-                    if step % 50 == 0:
-                        message_log(f'step={step:03d} elapsed={elapsed:.2f} action={'-'.join([LABEL[act] for act in ACTION if action[act]])}')
+        nonlocal model_state_version, episode_count
+        with SummaryWriter(f'{kwargs['log_dir']}/worker-{kwargs['worker_id']}') as writer:
+            while not kwargs['stop'].is_set():
+                try :
+                    with kwargs['model_state_lock']:
+                        if kwargs['model_state_version'].value != model_state_version:
+                            model.load_state_dict(kwargs['model_state_dict'])
+                            model_state_version = kwargs['model_state_version'].value
+                            message_log('model updated')
+                    episode_stem = datetime.now().strftime('%Y%m%d%H%M%S')
+                    hidden = None
+                    await to_welcome()
+                    await page.mouse.click(*maplestory.welcome.play_button)
+                    await wait_for(lambda: maplestory.town.is_current(state.to(kwargs['device'])))
+                    await character_from_town_to_outskirts()
+                    step = 0
+                    state_list = []
+                    action_list = []
+                    elapsed_list = []
+                    interval = .2
                     last = monotonic()
-                    step += 1
-                    state_list.append(state.clone())
-                    action_list.append(action)
-                    elapsed_list.append(elapsed)
-                [await page.keyboard.up(key) for key in KEY.values()]
-                if action_list and not kwargs['stop'].is_set():
-                    state_list.append(state.clone())
-                    stem = datetime.now().strftime('%Y%m%d%H%M%S')
-                    episode = dict(
-                        stem=stem,
-                        state=torch.stack(state_list),
-                        action=torch.stack(action_list),
-                        elapsed=torch.tensor(elapsed_list)
-                    )
-                    kwargs['episode_queue'].put(episode)
-                    kwargs['episode_save_path'].parent.mkdir(parents=True, exist_ok=True)
-                    torch.save(episode, kwargs['episode_save_path'])
-                    message_log(f'episode published stem={stem} step={step:03d}')
-                await page.evaluate('() => window.ruffle.reload()')
-            except RuntimeError as e:
-                message_log(e)
-                continue
+                    while not kwargs['stop'].is_set():
+                        async with condition: await condition.wait()
+                        device_state = state.to(kwargs['device'])
+                        if step >= 250:
+                            message_log('step limit reached')
+                            break
+                        elif maplestory.town.is_current(device_state):
+                            message_log('character returned to town')
+                            break
+                        else:
+                            with torch.no_grad():
+                                state_features, hidden = model['encoder'](device_state[None, None], hidden)
+                                dist = Independent(Bernoulli(logits=model['actor'](state_features)), 1)
+                            action = dist.sample()[0, 0]
+                            for act in ACTION:
+                                key = KEY[act]
+                                press = action[act]
+                                if press:
+                                    await page.keyboard.down(key)
+                                else:
+                                    await page.keyboard.up(key)
+                                if press and act in (POTION, TELEPORT):
+                                    await sleep(.1)
+                                    await page.keyboard.up(key)
+                        elapsed = monotonic() - last
+                        if step % 20 == 0:
+                            message_log(f'step={step:03d} elapsed={elapsed:.2f} elapsed/interval={elapsed/interval:.2f} action={'-'.join([LABEL[act] for act in ACTION if action[act]])}')
+                        await sleep(max(0, interval - elapsed))
+                        last = monotonic()
+                        step += 1
+                        state_list.append(state.clone())
+                        action_list.append(action)
+                        elapsed_list.append(elapsed)
+                    [await page.keyboard.up(key) for key in KEY.values()]
+                    if step > 0:
+                        episode_count += 1
+                        state_list.append(state.clone())
+                        episode_state = torch.stack(state_list)
+                        episode_action = torch.stack(action_list)
+                        episode_elapsed = torch.tensor(elapsed_list)
+                        analyzed = maplestory.episode.analysis(dict(
+                            state=episode_state.to(kwargs['device']),
+                            action=episode_action
+                        ))
+                        sum_picked_loot = sum(analyzed['picked_loot'])
+                        sum_damage_count = sum(analyzed['damage_count'])
+                        message_log(
+                            f'episode analyzed episode_stem={episode_stem}'
+                            +' '+f'len(episode_state)={len(episode_state)}'
+                            +' '+f'sum_picked_loot={sum_picked_loot}'
+                            +' '+f'sum_damage_count={sum_damage_count}'
+                            +' '+f'dead={analyzed['dead']}'
+                            +' '+f'teleported={analyzed['teleported']}'
+                        )
+                        episode_reward = torch.zeros(step, dtype=torch.float)
+                        episode_reward += torch.tensor(analyzed['picked_loot'])
+                        episode_reward += torch.tensor(analyzed['damage_count'][1:]).clamp(0, 1)
+                        episode_reward += .01
+                        if sum_picked_loot == 0: episode_reward[-1] -= 1
+                        if sum_damage_count == 0: episode_reward[-1] -= 1
+                        if analyzed['teleported']: episode_reward[-1] -= 1
+                        if analyzed['dead']: episode_reward[-1] -= 1
+                        kwargs['episode_queue'].put(dict(
+                            stem=episode_stem,
+                            state=episode_state,
+                            action=episode_action,
+                            elapsed=episode_elapsed,
+                            reward=episode_reward
+                        ))
+                        writer.add_scalar('len(episode_state)', len(episode_state), episode_count)
+                        writer.add_scalar('sum_picked_loot', sum_picked_loot, episode_count)
+                        writer.add_scalar('sum_damage_count', sum_damage_count, episode_count)
+                        writer.add_scalar('dead', analyzed['dead'], episode_count)
+                        writer.add_scalar('teleported', analyzed['teleported'], episode_count)
+                        message_log(f'episode published episode_stem={episode_stem} step={step:03d}')
+                    else:
+                        message_log(f'episode skipped episode_stem={episode_stem} step={step:03d}')
+                    await page.evaluate('() => window.ruffle.reload()')
+                except RuntimeError as e:
+                    message_log(e)
+                    traceback.print_exc()
+                    continue
     async def wait_for(callback, timeout=60):
         start = monotonic()
         while not kwargs['stop'].is_set():
@@ -200,30 +244,31 @@ class Environment:
         self.state_list = list()
         self.state_ready_list = list()
         self.episode_queue = kwargs['episode_queue']
-        self.episode_save_path = kwargs['episode_save_path']
         self.model_state_dict = kwargs['model_state_dict']
         self.model_state_version = kwargs['model_state_version']
         self.model_state_lock = kwargs['model_state_lock']
         self.message_queue = kwargs['message_queue']
+        self.log_dir = kwargs['log_dir']
     def __enter__(self):
         self.start()
     def __exit__(self, exc_type, exc, tb):
         self.terminate()
     def start(self):
-        for _ in range(self.process_count):
+        for worker_id in range(self.process_count):
             state = torch.zeros(maplestory.window.height, maplestory.window.width, 3, dtype=torch.uint8).share_memory_()
             state_ready = Event()
             self.process_list.append(Process(target=worker, kwargs=dict(
+                worker_id=worker_id,
                 device=self.device,
                 stop=self.stop,
                 state=state,
                 state_ready=state_ready,
                 episode_queue=self.episode_queue,
-                episode_save_path=self.episode_save_path,
                 model_state_dict=self.model_state_dict,
                 model_state_version=self.model_state_version,
                 model_state_lock=self.model_state_lock,
-                message_queue=self.message_queue
+                message_queue=self.message_queue,
+                log_dir=self.log_dir
             )))
             self.state_list.append(state)
             self.state_ready_list.append(state_ready)
@@ -242,15 +287,16 @@ if __name__ == '__main__':
     message_queue = Queue()
     model_state_lock = Lock()
     model_state_version = Value('f', 0)
+    log_dir = Path('log/environment')
     environment = Environment(
         device=torch.device('cpu'),
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
         episode_queue=episode_queue,
-        episode_save_path=Path('example-episode.pth'),
         message_queue=message_queue,
         process_count=2,
+        log_dir=log_dir
     )
     with environment:
         # tkinter

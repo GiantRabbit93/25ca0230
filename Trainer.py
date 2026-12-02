@@ -30,7 +30,14 @@ def EpisodeSequenceIterator(episode_iter, steps):
         done_list = []
         while remaining > 0:
             if episode is None or extracted >= len(episode['state']) - 1:
-                episode = next(episode_iter)
+                try:
+                    episode = next(episode_iter)
+                except StopIteration:
+                    yield None #エピソード終了
+                    return
+                if episode is None:
+                    yield None #エピソード終了
+                    return
                 assert len(episode['state']) - 1 == len(episode['action']) == len(episode['reward']) == len(episode['done'])
                 stem = episode['stem']
                 extracted = 0
@@ -54,7 +61,7 @@ def EpisodeSequenceIterator(episode_iter, steps):
             done=torch.cat(done_list)
         )
 def EpisodeBatchIterator(episode_iter, batches, steps):
-    sequence_list = tuple([EpisodeSequenceIterator(episode_iter, steps) for _ in range(batches)])
+    sequence_iter_list = tuple([EpisodeSequenceIterator(episode_iter, steps) for _ in range(batches)])
     while True:
         stem_list = []
         step_list = []
@@ -63,8 +70,11 @@ def EpisodeBatchIterator(episode_iter, batches, steps):
         done_list = []
         action_list = []
         reward_list = []
-        for sequence in sequence_list:
-            sequence = next(sequence)
+        for sequence_iter in sequence_iter_list:
+            sequence = next(sequence_iter)
+            if sequence is None:
+                yield None #エピソード終了
+                return
             stem_list.append(sequence['stem'])
             step_list.append(sequence['step'])
             state_list.append(sequence['state'])
@@ -104,42 +114,40 @@ def proximal_actor_loss(clip_range, entropy_factor, advantage, log_prob, old_log
 def worker(**kwargs):
     process = current_process()
     torch.set_num_threads(1)
-    episode_batches = 2
-    episode_steps = 64
+    process_step = 0
+    episode_batches = 4
+    episode_steps = 32
     learning_rate = .000_01
     discount_factor = .99
-    decay_factor = 1
+    decay_factor = .5
     update_steps = 4
     clip_range = .2
     entropy_factor = .01
-    actor_loss_factor = .5
-    critic_loss_factor = 1
+    actor_loss_factor = 1
+    critic_loss_factor = .5
     max_grad_norm = 10
+    # model
+    model = dwcnn128_gru128(maplestory.window.width, maplestory.window.height).to(kwargs['device'])
+    model.load_state_dict(kwargs['model_state_dict'])
+    optimizer = Adam(model.parameters(), lr=learning_rate)
     def message_log(message):
         kwargs['message_queue'].put(f'[trainer] pid={process.pid} {message}')
     def EpisodeIterator():
-        last = monotonic()
         while not kwargs['stop'].is_set():
-            try :
-                episode = kwargs['episode_queue'].get(timeout=1)
-                elapsed = monotonic() - last
-                last = monotonic()
-                message_log(f'episode received stem={episode['stem']} elapsed={elapsed:.6f}')
-            except Empty:
-                continue
-            if kwargs['stop'].is_set():
+            start = monotonic()
+            episode = kwargs['episode_queue'].get()
+            if episode is None:
                 yield None #エピソード終了
                 break
+            elapsed = monotonic() - start
+            message_log(f'episode received stem={episode['stem']} elapsed={elapsed:.6f}')
             assert len(episode['state']) - 1 == len(episode['action']) == len(episode['elapsed'])
             assert len(episode['state']) > 1
             length = len(episode['state']) - 1
             stem = episode['stem']
             state = episode['state']
             action = episode['action'].float()
-            analyzed = maplestory.episode.analysis(episode)
-            message_log(f'episode analyzed stem={episode['stem']} length={len(episode['state']) - 1} sum(picked_loot)={sum(analyzed['picked_loot'])} dead={analyzed['dead']}')
-            reward = torch.tensor(analyzed['picked_loot'], dtype=torch.float32)
-            reward[-1] = -1 if analyzed['dead'] else 0
+            reward = episode['reward']
             assert length == len(reward)
             done = torch.zeros(length, dtype=torch.bool)
             done[-1] = 1
@@ -198,7 +206,7 @@ def worker(**kwargs):
             actor_loss = proximal_actor_loss(
                 clip_range=clip_range,
                 entropy_factor=entropy_factor,
-                advantage=normalized_advantage.relu(),
+                advantage=normalized_advantage,
                 log_prob=log_prob,
                 old_log_prob=old_log_prob,
                 entropy=entropy
@@ -223,21 +231,51 @@ def worker(**kwargs):
         with torch.no_grad():
             _, final_hidden = model['encoder'](state, hidden, done)
         return report, final_hidden
+    def resume():
+        nonlocal process_step
+        if not kwargs['checkpoint_path'].exists():
+            message_log(f'checkpoint not found checkpoint_path={kwargs["checkpoint_path"]}')
+            return 
+        checkpoint = torch.load(
+            kwargs['checkpoint_path'],
+            weights_only=False,
+            map_location=torch.device('cpu')
+        )
+        assert episode_batches == checkpoint['episode_batches']
+        assert episode_steps == checkpoint['episode_steps']
+        assert learning_rate == checkpoint['learning_rate']
+        assert discount_factor == checkpoint['discount_factor']
+        assert decay_factor == checkpoint['decay_factor']
+        assert update_steps == checkpoint['update_steps']
+        assert clip_range == checkpoint['clip_range']
+        assert entropy_factor == checkpoint['entropy_factor']
+        assert actor_loss_factor == checkpoint['actor_loss_factor']
+        assert critic_loss_factor == checkpoint['critic_loss_factor']
+        assert max_grad_norm == checkpoint['max_grad_norm']
+        model.load_state_dict(checkpoint['state_dict'])
+        optimizer.load_state_dict(checkpoint['optimizer'])
+
+        with kwargs['model_state_lock']:
+            [kwargs['model_state_dict'][key].copy_(value) for key, value in model.state_dict().items()]
+            kwargs['model_state_version'].value = monotonic()
+
+        process_step = checkpoint['process_step']
+        message_log(
+            f'checkpoint resumed'
+            +f' checkpoint_path={kwargs["checkpoint_path"]}'
+            +f' process_step={process_step}'
+        )
     def main():
+        nonlocal process_step
         message_log(f'starting trainer process')
+        resume()
         # episode
         episode_iter = EpisodeBatchIterator(EpisodeIterator(), episode_batches, episode_steps)
-        # model
-        model = dwcnn128_gru128(maplestory.window.width, maplestory.window.height).to(kwargs['device'])
-        model.load_state_dict(kwargs['model_state_dict'])
-        optimizer = Adam(model.parameters(), lr=learning_rate)
-        log_path = kwargs['log_dir'].joinpath('OnPolicy', 'dwcnn128_gru128')
-        with SummaryWriter(log_path) as writer:
-            process_step = 0
+        with SummaryWriter(kwargs['log_dir']) as writer:
             hidden = None
             while not kwargs['stop'].is_set():
                 episode = next(episode_iter)
-                if not episode:
+                if episode is None:
                     message_log(f'episode is None, exiting worker')
                     break
                 message_log(f'process_batch_episode start process_step={process_step}')
@@ -260,6 +298,7 @@ def worker(**kwargs):
                     kwargs['model_state_version'].value = monotonic()
                 message_log(f'model_state_dict has been published process_step={process_step}')
                 # tensorboard
+                writer.add_scalar('reward_sum', episode['reward'].sum(), process_step)
                 writer.add_scalar('actor_loss_mean', sum(report['actor_loss'])/update_steps, process_step)
                 writer.add_scalar('critic_loss_mean', sum(report['critic_loss'])/update_steps, process_step)
                 writer.add_scalar('entropy_mean', sum(report['entropy'])/update_steps, process_step)
@@ -267,8 +306,7 @@ def worker(**kwargs):
                 process_step += episode_steps
                 # checkpoint
                 if process_step % 4096 == 0:
-                    checkpoint_path = kwargs['checkpoint_dir'].joinpath(f'dwcnn128_gru128/checkpoint-dwcnn128_gru128-OnPolicy-{process_step}.pth')
-                    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+                    kwargs['checkpoint_path'].parent.mkdir(parents=True, exist_ok=True)
                     torch.save({
                         'episode_batches':episode_batches,
                         'episode_steps':episode_steps,
@@ -284,7 +322,7 @@ def worker(**kwargs):
                         'max_grad_norm':max_grad_norm,
                         'optimizer':optimizer.state_dict(),
                         'state_dict':model.state_dict()
-                    }, checkpoint_path)
+                    }, kwargs['checkpoint_path'])
         message_log(f'exiting worker')
     main()
 class Trainer:
@@ -297,13 +335,8 @@ class Trainer:
         self.episode_queue = kwargs['episode_queue']
         self.message_queue = kwargs['message_queue']
         self.log_dir = kwargs['log_dir']
-        self.checkpoint_dir = kwargs['checkpoint_dir']
+        self.checkpoint_path = kwargs['checkpoint_path']
         self.device = kwargs['device']
-        self.training_options = {
-            name: kwargs[name]
-            for name in ('episode_batches', 'episode_steps', 'process_steps')
-            if name in kwargs
-        }
     def __enter__(self):
         self.start()
         return self
@@ -320,9 +353,8 @@ class Trainer:
                 episode_queue=self.episode_queue,
                 message_queue=self.message_queue,
                 log_dir=self.log_dir,
-                checkpoint_dir=self.checkpoint_dir,
-                device=self.device,
-                **self.training_options
+                checkpoint_path=self.checkpoint_path,
+                device=self.device
             )
         )
         self.process.start()
@@ -336,7 +368,6 @@ if __name__ == "__main__":
     from collections import deque
     from torch.multiprocessing import Queue, Value, Lock
     from random import sample
-    from time import sleep
     stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('train/episode').glob('episode-*.pth'))]
     message_deque = deque(maxlen=20)
     model = dwcnn128_gru128(maplestory.window.width, height=maplestory.window.height)
@@ -352,8 +383,8 @@ if __name__ == "__main__":
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
         message_queue=message_queue,
-        log_dir=Path('log'),
-        checkpoint_dir=Path('checkpoint'),
+        log_dir=Path('log/trainer'),
+        checkpoint_path=Path('checkpoint.pth'),
     )
     with trainer:
         step = 0

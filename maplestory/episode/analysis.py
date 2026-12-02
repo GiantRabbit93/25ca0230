@@ -1,7 +1,7 @@
 # pytorch
 import torch
 # maplestory/episode
-from .. import character, money, equipment, head, town
+from .. import character, money, equipment, head, town, damage
 # maplestory
 LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT = range(7)
 def xyxy_center_distance(source_xyxy, target_xyxy):
@@ -53,11 +53,11 @@ def analysis(episode):
     for t in range(length):
         state = episode['state'][t]
         money_min_x, money_min_y, money_max_x, money_max_y, money_confidence, _ = money.detect(state)
-        money_xyxy = torch.stack((money_min_x, money_min_y, money_max_x, money_max_y), -1)
+        money_xyxy = torch.stack((money_min_x, money_min_y, money_max_x, money_max_y), -1).cpu()
         money_xyxy_list.append(money_xyxy)
         money_confidence_list.append(money_confidence)
         equipment_min_x, equipment_min_y, equipment_max_x, equipment_max_y, equipment_confidence, _ = equipment.detect(state)
-        equipment_xyxy = torch.stack((equipment_min_x, equipment_min_y, equipment_max_x, equipment_max_y), -1)
+        equipment_xyxy = torch.stack((equipment_min_x, equipment_min_y, equipment_max_x, equipment_max_y), -1).cpu()
         equipment_xyxy_list.append(equipment_xyxy)
         equipment_confidence_list.append(equipment_confidence)
         loot_xyxy_list.append(torch.cat((money_xyxy, equipment_xyxy)))
@@ -85,9 +85,16 @@ def analysis(episode):
             if picked_loot < 0:
                 continue
             picked_loot_list[t - 1] += picked_loot
+    damage_count = list()
+    for t in range(length):
+        state = episode['state'][t]
+        min_x, _, _, _, _, _ = damage.detect(state)
+        damage_count.append(len(min_x))
     dead = town.is_current(episode['state'][length - 1]) and head.frail(episode['state'][length - 1])
+    teleported = town.is_current(episode['state'][length - 1]) and head.portal_scroll_empty(episode['state'][length - 1])
     return dict(
         dead=dead,
+        teleported=teleported,
         picked_loot=picked_loot_list,
         character_xyxy=character_xyxy_list,
         interpolated_character_xyxy=interpolated_character_xyxy_list,
@@ -98,5 +105,6 @@ def analysis(episode):
         loot_xyxy=loot_xyxy_list,
         loot_confidence=loot_confidence_list,
         loot_confidence_mean=loot_confidence_mean_list,
-        character_loot_count=character_loot_count_list
+        character_loot_count=character_loot_count_list,
+        damage_count=damage_count
     )
