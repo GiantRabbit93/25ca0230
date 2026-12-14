@@ -10,18 +10,17 @@ from maplestory import character, money, equipment, head, town, damage, window
 # maplestory
 from environment import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT
 def analyzed_to_reward(analyzed):
-    sum_picked_loot = sum(analyzed['picked_loot'])
     reward = torch.zeros(analyzed['length'], dtype=torch.float)
-    reward -= .01
+    #reward -= .01
     reward += torch.tensor(analyzed['picked_loot']) #[0, +]
-    reward += torch.tensor(analyzed['effected_potion']) #[-1, 1]
-    reward += torch.tensor(analyzed['effected_attacking']) #[-1, +]
-    reward += torch.tensor(analyzed['acted']).sub(.5).mul(.02) #[-.01, .01]
-    reward += torch.tensor(analyzed['effected_moving']).sub(.5).mul(.02) #[-.01, .01]
-    reward += torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.1) #[0, .1]
-    reward[-1] += int(analyzed['empty_potion']) #[0, 1]
-    reward[-1] -= int(analyzed['teleported']) #[0, 1]
-    reward[-1] -= int(analyzed['dead'])*sum_picked_loot*.5
+    reward += torch.tensor(analyzed['effected_potion']).mul(.1) #[-.1, .1]
+    reward += torch.tensor(analyzed['effected_attacking']).mul(.1) #[-.1, +]
+    #reward += torch.tensor(analyzed['acted']).sub(.5).mul(.02) #[-.01, .01]
+    #reward += torch.tensor(analyzed['effected_moving']).sub(.5).mul(.02) #[-.01, .01]
+    reward += torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.2) #[0, .2]
+    #reward[-1] += int(analyzed['empty_potion']) #[0, 1]
+    reward[-1] -= int(analyzed['teleported'])*.5 #[0, .5]
+    reward[-1] -= int(analyzed['dead']) #[0, 1]
     return reward
 def xyxy_center_distance(source_xyxy, target_xyxy):
     if len(source_xyxy) == 0 or len(target_xyxy) == 0:
