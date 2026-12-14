@@ -1,5 +1,5 @@
 # python
-from asyncio import run, sleep, Condition
+from asyncio import run, sleep, wait_for, Condition, Event as AsyncEvent
 from pathlib import Path
 from io import BytesIO
 from base64 import b64decode
@@ -47,49 +47,56 @@ def worker(**kwargs):
     model_state_version = None
     page = None
     cdp_session = None
-    condition = Condition()
+    async_state_ready = AsyncEvent()
     episode_count = 0
     def message_log(message):
         kwargs['message_queue'].put(f'[enviroment] pid={process.pid} {message}')
     async def character_from_town_to_outskirts():
-        message_log('character_from_town_to_outskirts start')
-        last_direction = None
-        while not kwargs['stop'].is_set():
-            async with condition: await condition.wait()
-            device_state = state.to(kwargs['device'])
-            if maplestory.outskirts.is_current(device_state):
-                message_log('character_from_town_to_outskirts success')
-                break
-            character_x = 0
-            portal_x = 0
-            character_xyxy = maplestory.character.find(device_state)
-            if character_xyxy is not None:
-                character_x = character_xyxy[0] + (character_xyxy[2] - character_xyxy[0])/2
-            portal_xyxy = maplestory.portal.find(device_state)
-            if portal_xyxy is not None:
-                portal_x = portal_xyxy[0] + (portal_xyxy[2] - portal_xyxy[0])/2
-            if not portal_x or portal_x >= character_x:
-                direction = 'ArrowRight'
-            else:
-                direction = 'ArrowLeft'
-            if direction != last_direction:
-                if last_direction is not None:
-                    await page.keyboard.up(last_direction)
-                await page.keyboard.down(direction)
-                last_direction = direction
-            if abs(character_x - portal_x) < 50:
-                await page.keyboard.up('ArrowLeft')
-                await page.keyboard.up('ArrowRight')
-                await page.keyboard.down('ArrowUp')
-                await sleep(.3)
-                await page.keyboard.up('ArrowUp')
-                await sleep(1)
+        try:
+            message_log('character_from_town_to_outskirts start')
+            start = monotonic()
+            last_direction = None
+            while not kwargs['stop'].is_set():
+                await wait_for_frame()
+                device_state = state.to(kwargs['device'])
+                if maplestory.outskirts.is_current(device_state):
+                    message_log('character_from_town_to_outskirts success')
+                    break
+                character_x = 0
+                portal_x = 0
+                character_xyxy = maplestory.character.find(device_state)
+                if character_xyxy is not None:
+                    character_x = character_xyxy[0] + (character_xyxy[2] - character_xyxy[0])/2
+                portal_xyxy = maplestory.portal.find(device_state)
+                if portal_xyxy is not None:
+                    portal_x = portal_xyxy[0] + (portal_xyxy[2] - portal_xyxy[0])/2
+                if not portal_x or portal_x >= character_x:
+                    direction = 'ArrowRight'
+                else:
+                    direction = 'ArrowLeft'
+                if direction != last_direction:
+                    if last_direction is not None:
+                        await page.keyboard.up(last_direction)
+                    await page.keyboard.down(direction)
+                    last_direction = direction
+                if character_x and portal_x and abs(character_x - portal_x) < 50:
+                    last_direction = None
+                    await page.keyboard.up('ArrowLeft')
+                    await page.keyboard.up('ArrowRight')
+                    await page.keyboard.down('ArrowUp')
+                    await sleep(.3)
+                    await page.keyboard.up('ArrowUp')
+                    await sleep(1)
+                if monotonic() - start > 120:
+                    raise TimeoutError
+        finally:
+            [await page.keyboard.up(key) for key in ('ArrowLeft', 'ArrowRight', 'ArrowUp')]
     async def to_welcome():
         tried_count = 0
         while not kwargs['stop'].is_set():
             try:
                 message_log(f'waiting for welcome tried_count={tried_count}')
-                await wait_for(lambda: maplestory.welcome.is_current(state.to(kwargs['device'])), 3)
+                await wait_for_frame(lambda: maplestory.welcome.is_current(state.to(kwargs['device'])), 3)
                 await page.mouse.click(0, 0)
                 break
             except:
@@ -112,7 +119,7 @@ def worker(**kwargs):
                     hidden = None
                     await to_welcome()
                     await page.mouse.click(*maplestory.welcome.play_button)
-                    await wait_for(lambda: maplestory.town.is_current(state.to(kwargs['device'])))
+                    await wait_for_frame(lambda: maplestory.town.is_current(state.to(kwargs['device'])))
                     await character_from_town_to_outskirts()
                     step = 0
                     state_list = []
@@ -122,7 +129,7 @@ def worker(**kwargs):
                     interval = .2
                     last = monotonic()
                     while not kwargs['stop'].is_set():
-                        async with condition: await condition.wait()
+                        await wait_for_frame()
                         current_state = state.clone().to(kwargs['device'])
                         if step >= 250:
                             message_log('step limit reached')
@@ -177,57 +184,65 @@ def worker(**kwargs):
                     else:
                         message_log(f'episode skipped episode_stem={episode_stem} step={step:03d}')
                     await page.evaluate('() => window.ruffle.reload()')
-                except RuntimeError as e:
+                except Exception as e:
                     message_log(e)
                     traceback.print_exc()
+                    [await page.keyboard.up(key) for key in KEY.values()]
                     continue
-    async def wait_for(callback, timeout=60):
+    async def wait_for_frame(callback=None, timeout=60):
         start = monotonic()
         while not kwargs['stop'].is_set():
-            async with condition: await condition.wait()
-            if callback():
-                return True
-            elif monotonic() - start > timeout:
-                raise RuntimeError('timeout')
+            if monotonic() - start > timeout:
+                raise TimeoutError
+            try:
+                await wait_for(async_state_ready.wait(), timeout=min(start + timeout - monotonic(), 1))
+            except TimeoutError:
+                continue
+            if callback is None:
+                break
+            elif callback():
+                break
     async def on_screencast_frame(event):
-        async with condition:
-            state[:] = pil_to_tensor(Image.open(BytesIO(b64decode(event['data'])))).permute(1, 2, 0)
-            condition.notify_all()
+        state[:] = pil_to_tensor(Image.open(BytesIO(b64decode(event['data'])))).permute(1, 2, 0)
         try:
             await cdp_session.send('Page.screencastFrameAck', dict(sessionId=event['sessionId']))
         except Exception as e:
             message_log(str(e))
+        async_state_ready.set()
+        async_state_ready.clear()
         kwargs['state_ready'].set()
         kwargs['state_ready'].clear()
     async def main():
         nonlocal cdp_session, page
-        message_log('worker started')
-        async with async_playwright() as playwright:
-            async with await playwright.chromium.launch(
-                headless=True,
-                args=[
-                    '--allow-file-access-from-files',
-                    '--autoplay-policy=no-user-gesture-required'
-                ]
-            ) as browser:
-                page = await browser.new_page(
-                    viewport=dict(width=maplestory.window.width, height=maplestory.window.height),
-                    device_scale_factor=1
-                )
-                await page.goto(URL)
-                cdp_session = await page.context.new_cdp_session(page)
-                cdp_session.on('Page.screencastFrame', on_screencast_frame)
-                await cdp_session.send('Page.startScreencast', dict(
-                    everyNthFrame=1,
-                    format='png',
-                    maxFramesInFlight=1,
-                    quality=100,
-                    sendLastFrame=True
-                ))
-                await actor()
-                await cdp_session.send('Page.stopScreencast')
-        message_log('worker stop')
-        kwargs['output_episode_queue'].put(None)
+        try:
+            message_log('worker started')
+            async with async_playwright() as playwright:
+                async with await playwright.chromium.launch(
+                    headless=True,
+                    args=[
+                        '--allow-file-access-from-files',
+                        '--autoplay-policy=no-user-gesture-required'
+                    ]
+                ) as browser:
+                    page = await browser.new_page(
+                        viewport=dict(width=maplestory.window.width, height=maplestory.window.height),
+                        device_scale_factor=1
+                    )
+                    await page.goto(URL)
+                    cdp_session = await page.context.new_cdp_session(page)
+                    cdp_session.on('Page.screencastFrame', on_screencast_frame)
+                    await cdp_session.send('Page.startScreencast', dict(
+                        everyNthFrame=1,
+                        format='png',
+                        maxFramesInFlight=1,
+                        quality=100,
+                        sendLastFrame=True
+                    ))
+                    await actor()
+                    await cdp_session.send('Page.stopScreencast')
+        finally:
+            message_log('worker stop')
+            kwargs['output_episode_queue'].put(None)
     run(main())
 if __name__ == '__main__':
     stop = Event()

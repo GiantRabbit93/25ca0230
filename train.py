@@ -37,7 +37,7 @@ if __name__ == '__main__':
         state_ready = Event()
         environment_process_list.append(Process(target=environemnt_worker, kwargs=dict(
             worker_id=worker_id + 1,
-            device=torch.device('cpu'),
+            device=torch.device('cuda'),
             stop=stop,
             state=state,
             state_ready=state_ready,
@@ -54,13 +54,13 @@ if __name__ == '__main__':
     analyzer_process = Process(target=analyzer_worker, kwargs=dict(
         input_episode_queue=environment_episode_queue,
         output_episode_queue=analyzed_episode_queue,
-        device=torch.device('cpu'),
+        device=torch.device('cuda'),
         log_dir=Path(f'log/{commit_id}'),
         message_queue=message_queue
     ))
     # trainer
     trainer_process = Process(target=trainer_worker, kwargs=dict(
-        device=torch.device('cpu'),
+        device=torch.device('cuda'),
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
