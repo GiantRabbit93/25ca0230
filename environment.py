@@ -117,23 +117,25 @@ def worker(**kwargs):
                     step = 0
                     state_list = []
                     action_list = []
+                    log_prob_list = []
                     elapsed_list = []
                     interval = .2
                     last = monotonic()
                     while not kwargs['stop'].is_set():
                         async with condition: await condition.wait()
-                        device_state = state.to(kwargs['device'])
+                        current_state = state.clone().to(kwargs['device'])
                         if step >= 250:
                             message_log('step limit reached')
                             break
-                        elif maplestory.town.is_current(device_state):
+                        elif maplestory.town.is_current(current_state):
                             message_log('character returned to town')
                             break
                         else:
                             with torch.no_grad():
-                                state_features, hidden = model['encoder'](device_state[None, None], hidden)
+                                state_features, hidden = model['encoder'](current_state[None, None], hidden)
                                 dist = Independent(Bernoulli(logits=model['actor'](state_features)), 1)
                             action = dist.sample()[0, 0]
+                            log_prob = dist.log_prob(action)[0, 0]
                             for act in ACTION:
                                 key = KEY[act]
                                 press = action[act]
@@ -150,21 +152,24 @@ def worker(**kwargs):
                         await sleep(max(0, interval - elapsed))
                         last = monotonic()
                         step += 1
-                        state_list.append(state.clone())
+                        state_list.append(current_state.cpu())
                         action_list.append(action)
+                        log_prob_list.append(log_prob)
                         elapsed_list.append(elapsed)
                     [await page.keyboard.up(key) for key in KEY.values()]
-                    if step > 0:
+                    if step > 0 and not kwargs['stop'].is_set():
                         episode_count += 1
-                        state_list.append(state.clone())
+                        state_list.append(current_state.cpu())
                         episode_state = torch.stack(state_list).cpu()
                         episode_action = torch.stack(action_list).cpu()
+                        episode_log_prob = torch.stack(log_prob_list).cpu()
                         episode_elapsed = torch.tensor(elapsed_list)
                         kwargs['output_episode_queue'].put(dict(
                             worker_id=kwargs['worker_id'],
                             stem=episode_stem,
                             state=episode_state,
                             action=episode_action,
+                            log_prob=episode_log_prob,
                             elapsed=episode_elapsed
                         ))
                         #writer.add_scalar('environment/len(episode_state)', len(episode_state), episode_count)

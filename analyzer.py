@@ -95,7 +95,7 @@ def analysis(state, action, device):
         else:
             character_loot_count_list.append(0)
     picked_loot_list = [0]*(length - 1)
-    for t in range(1, length - 1):
+    for t in range(1, length):
         if action[t - 1, PICKUP]:
             previous_loot = character_loot_count_list[t - 1]
             for current_loot_scope in range(3):
@@ -176,6 +176,11 @@ def analysis(state, action, device):
             discovered_area_difference = (discovered.sum() - last_discovered.sum()).item()
             last_discovered[:] = discovered
         discovered_area_difference_list.append(discovered_area_difference)
+    # 帰還しよう最初のステップ
+    if action[:, TELEPORT].any():
+        first_teleporting_step = action[:, TELEPORT].int().argmax().item()
+    else:
+        first_teleporting_step = -1
     return dict(
         length=length - 1,
         acted=acted_list,
@@ -188,6 +193,7 @@ def analysis(state, action, device):
         effected_attacking=effected_attacking_list,
         effected_moving=effected_moving_list,
         discovered_area_difference=discovered_area_difference_list,
+        first_teleporting_step=first_teleporting_step,
         detection=dict(
             character_xyxy=character_xyxy_list,
             interpolated_character_xyxy=interpolated_character_xyxy_list,
@@ -257,6 +263,7 @@ def worker(**kwargs):
                     stem=episode['stem'],
                     state=episode['state'],
                     action=episode['action'],
+                    log_prob=episode['log_prob'],
                     elapsed=episode['elapsed'],
                     reward=reward
                 ))
@@ -268,6 +275,7 @@ def worker(**kwargs):
                 writer.add_scalars('analyzer/effected_potion_sum', {str(worker_id):effected_potion_sum}, worker_steps)
                 writer.add_scalars('analyzer/dead', {str(worker_id):analyzed['dead']}, worker_steps)
                 writer.add_scalars('analyzer/teleported', {str(worker_id):analyzed['teleported']}, worker_steps)
+                writer.add_scalars('analyzer/first_teleporting_step', {str(worker_id):analyzed['first_teleporting_step']}, worker_steps)
         message_log(f'stopping analyzer process')
     main()
 if __name__ == '__main__':
@@ -275,7 +283,7 @@ if __name__ == '__main__':
     from pathlib import Path
     # torch
     from torch.multiprocessing import Queue, Process
-    device = torch.device('cuda')
+    device = torch.device('cpu')
     environment_episode_queue = Queue()
     analyzed_episode_queue = Queue()
     message_queue = Queue()
@@ -285,7 +293,7 @@ if __name__ == '__main__':
         input_episode_queue=environment_episode_queue,
         output_episode_queue=analyzed_episode_queue,
         device=device,
-        log_dir=Path('log/analyzer'),
+        log_dir=Path('log/dummy'),
         message_queue=message_queue
     ))
     try:
@@ -294,11 +302,13 @@ if __name__ == '__main__':
             episode_path = f'train/episode-{stem}.pth'
             print(episode_path)
             episode = torch.load(episode_path)
+            dummpy_log_prob = torch.randn(len(episode['action']))
             environment_episode_queue.put(dict(
                 worker_id=-1,
                 stem=stem,
                 state=episode['state'],
                 action=episode['action'],
+                log_prob=dummpy_log_prob,
                 elapsed=episode['elapsed']
             ))
             print(analyzed_episode_queue.get())

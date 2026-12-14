@@ -16,7 +16,6 @@ from models import dwcnn128
 from environment import worker as environemnt_worker
 from analyzer import worker as analyzer_worker
 from trainer import worker as trainer_worker
-from imitater import worker as imitater_worker
 if __name__ == '__main__':
     torch.multiprocessing.set_start_method('spawn') #PyTorch初期化後のforkで子プロセスがデッドロックするのを避けるため、spawnを使う
     stop = Event()
@@ -38,7 +37,7 @@ if __name__ == '__main__':
         state_ready = Event()
         environment_process_list.append(Process(target=environemnt_worker, kwargs=dict(
             worker_id=worker_id + 1,
-            device=torch.device('cuda'),
+            device=torch.device('cpu'),
             stop=stop,
             state=state,
             state_ready=state_ready,
@@ -55,13 +54,13 @@ if __name__ == '__main__':
     analyzer_process = Process(target=analyzer_worker, kwargs=dict(
         input_episode_queue=environment_episode_queue,
         output_episode_queue=analyzed_episode_queue,
-        device=torch.device('cuda'),
+        device=torch.device('cpu'),
         log_dir=Path(f'log/{commit_id}'),
         message_queue=message_queue
     ))
     # trainer
     trainer_process = Process(target=trainer_worker, kwargs=dict(
-        device=torch.device('cuda'),
+        device=torch.device('cpu'),
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
@@ -70,18 +69,10 @@ if __name__ == '__main__':
         message_queue=message_queue,
         checkpoint_dir=Path(f'checkpoint/{commit_id}'),
     ))
-    # imitater
-    #imitater_process = Process(target=imitater_worker, kwargs=dict(
-    #    worker_id=0,
-    #    stop=stop,
-    #    output_episode_queue=environment_episode_queue,
-    #    message_queue=message_queue
-    #))
     try:
         [process.start() for process in environment_process_list]
         analyzer_process.start()
         trainer_process.start()
-        #imitater_process.start()
         # tkinter
         root = Tk()
         label = Label(root)
@@ -112,6 +103,3 @@ if __name__ == '__main__':
         # trainer
         trainer_process.join(5)
         trainer_process.terminate()
-        # imitater
-        #imitater_process.join(5)
-        #imitater_process.terminate()

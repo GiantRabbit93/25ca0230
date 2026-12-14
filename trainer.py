@@ -28,6 +28,7 @@ def EpisodeSequenceIterator(episode_iter, steps):
         action_list = []
         reward_list = []
         done_list = []
+        log_prob_list = []
         while remaining > 0:
             if episode is None or extracted >= len(episode['state']) - 1:
                 try:
@@ -49,6 +50,7 @@ def EpisodeSequenceIterator(episode_iter, steps):
             action_list.append(episode['action'][extracted:extracted + extracting])
             reward_list.append(episode['reward'][extracted:extracted + extracting])
             done_list.append(episode['done'][extracted:extracted + extracting])
+            log_prob_list.append(episode['log_prob'][extracted:extracted + extracting])
             remaining -= extracting
             extracted += extracting
         yield dict(
@@ -58,7 +60,8 @@ def EpisodeSequenceIterator(episode_iter, steps):
             next_state=next_state,
             action=torch.cat(action_list),
             reward=torch.cat(reward_list),
-            done=torch.cat(done_list)
+            done=torch.cat(done_list),
+            log_prob=torch.cat(log_prob_list)
         )
 def EpisodeBatchIterator(episode_iter, batches, steps):
     sequence_iter_list = tuple([EpisodeSequenceIterator(episode_iter, steps) for _ in range(batches)])
@@ -70,6 +73,7 @@ def EpisodeBatchIterator(episode_iter, batches, steps):
         done_list = []
         action_list = []
         reward_list = []
+        log_prob_list = []
         for sequence_iter in sequence_iter_list:
             sequence = next(sequence_iter)
             if sequence is None:
@@ -82,6 +86,7 @@ def EpisodeBatchIterator(episode_iter, batches, steps):
             done_list.append(sequence['done'])
             action_list.append(sequence['action'])
             reward_list.append(sequence['reward'])
+            log_prob_list.append(sequence['log_prob'])
         yield dict(
             stem=stem_list,
             step=step_list,
@@ -89,7 +94,8 @@ def EpisodeBatchIterator(episode_iter, batches, steps):
             next_state=torch.stack(next_state_list),
             done=torch.stack(done_list),
             action=torch.stack(action_list),
-            reward=torch.stack(reward_list)
+            reward=torch.stack(reward_list),
+            log_prob=torch.stack(log_prob_list)
         )
 def generalized_advantage_estimate(discount_factor, decay_factor, value, next_value, reward, done):
     batches, steps = value.shape
@@ -159,18 +165,21 @@ def worker(**kwargs):
             assert length == len(reward)
             done = torch.zeros(length, dtype=torch.bool)
             done[-1] = 1
-            yield dict(stem=stem, state=state, action=action, reward=reward, done=done)
+            log_prob = episode['log_prob']
+            yield dict(stem=stem, state=state, action=action, reward=reward, done=done, log_prob=log_prob)
     def process_batch_episode(model, optimizer, episode, hidden):
         state = episode['state'].to(kwargs['device'])
         next_state = episode['next_state'].to(kwargs['device'])
         action = episode['action'].to(kwargs['device'])
         reward = episode['reward'].to(kwargs['device'])
         done = episode['done'].to(kwargs['device'])
+        old_log_prob = episode['log_prob'].to(kwargs['device'])
         batches, steps = state.shape[:2]
         assert next_state.shape == (batches, *state.shape[2:])
         assert done.shape[:2] == (batches, steps)
         assert action.shape[:2] == (batches, steps)
         assert reward.shape[:2] == (batches, steps)
+        assert old_log_prob.shape == (batches, steps)
         # stateに終端状態が含まらないこと
         # next_stateは状態に応じて終端状態が含まる可能性があること
         # evaluate
@@ -194,8 +203,8 @@ def worker(**kwargs):
             normalized_advantage = (advantage - advantage_mean)/(advantage_var.sqrt() + 1e-8)
             target_value = predict_value + advantage
             # actor
-            old_dist = Independent(Bernoulli(logits=model['actor'](state_feature)), 1)
-            old_log_prob = old_dist.log_prob(action)
+            #old_dist = Independent(Bernoulli(logits=model['actor'](state_feature)), 1)
+            #old_log_prob = old_dist.log_prob(action)
         # update
         model.train()
         actor_loss_history = []
@@ -341,7 +350,7 @@ def worker(**kwargs):
 if __name__ == '__main__':
     from collections import deque
     from torch.multiprocessing import Queue, Value, Lock
-    stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('train/episode').glob('episode-*.pth'))]
+    stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('train').glob('episode-*.pth'))]
     model = dwcnn128(maplestory.window.width, height=maplestory.window.height)
     model_state_dict = {key: value.clone().share_memory_() for key,value in model.state_dict().items()}
     model_state_version = Value('f', 0)
@@ -356,20 +365,22 @@ if __name__ == '__main__':
         model_state_version=model_state_version,
         input_episode_queue=analyzed_episode_queue,
         message_queue=message_queue,
-        log_dir=Path('log/trainer'),
-        checkpoint_dir=Path('checkpoint'),
+        log_dir=Path('log/dummpy'),
+        checkpoint_dir=Path('checkpoint/dummpy'),
     ))
     try:
         trainer_process.start()
         for stem in stem_list[:6]:
-            episode = torch.load(f'train/episode/episode-{stem}.pth')
-            reward = torch.load(f'train/reward/reward-{stem}.pth')
+            episode = torch.load(f'train/episode-{stem}.pth')
+            dummpy_reward = torch.randn(len(episode['action']))
+            dummpy_log_prob = torch.randn(len(episode['action']))
             analyzed_episode_queue.put(dict(
                 stem=stem,
                 state=episode['state'],
                 action=episode['action'],
                 elapsed=episode['elapsed'],
-                reward=reward
+                log_prob=dummpy_log_prob,
+                reward=dummpy_reward
             ))
         analyzed_episode_queue.put(None)
         while True:
