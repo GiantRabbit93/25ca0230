@@ -1,5 +1,6 @@
 # python
 from time import monotonic
+from math import ceil
 # torch
 import torch
 from torch.multiprocessing import current_process
@@ -63,11 +64,13 @@ def analysis(state, action, device):
     character_xyxy_list = list()
     money_detected_list = list()
     equipment_detected_list = list()
+    damage_xyxy_list = list()
     for t in range(length):
         device_state = state[t].to(device)
         character_xyxy_list.append(character.find(device_state))
         money_detected_list.append(money.detect(device_state))
         equipment_detected_list.append(equipment.detect(device_state))
+        damage_xyxy_list.append(damage.find(device_state))
     interpolated_character_xyxy_list = [torch.tensor([xyxy] if xyxy is not None else [], dtype=torch.float) for xyxy in xyxy_interpolate(character_xyxy_list)]
     # 拾ったゴールド
     money_xyxy_list = []
@@ -135,7 +138,6 @@ def analysis(state, action, device):
     # ポーションが使い切った
     empty_potion = head.potion_empty(device_state)
     # 有効か、無駄な攻撃
-    damage_xyxy_list = [damage.find(state) for state in state]
     damage_count_list = [damage_xyxy and len(damage_xyxy) or 0 for damage_xyxy in damage_xyxy_list]
     effected_attacking_list = list()
     attack_effecting_scope = 4
@@ -145,7 +147,7 @@ def analysis(state, action, device):
         if action[t, ATTACK]:
             effected_damage_sum = sum(damage_count_list[t:t+attack_effecting_scope])
             if effected_damage_sum > 0:
-                effected_attacking = effected_damage_sum/attack_effecting_scope/damage_count_per_monster
+                effected_attacking = ceil(effected_damage_sum/attack_effecting_scope/damage_count_per_monster)
             else:
                 effected_attacking = -1
         effected_attacking_list.append(effected_attacking)
