@@ -30,10 +30,10 @@ def xyxy_center_distance(source_xyxy, target_xyxy):
     target_xy = target_xyxy[:, 0::2] + (target_xyxy[:, 2::2] - target_xyxy[:, 0::2])/2
     return torch.cdist(source_xy, target_xy)
 def xyxy_interpolate(sequence):
-    linspace = lambda start, end, num: [round(start + (end - start)/(num - 1)*t) for t in range(num)] if num > 1 else [start]*num
+    linspace = lambda start, end, num: [round(start + (end - start)/(num - 1)*t) for t in range(num)]
     sequence = sequence.copy()
     start_xyxy = None
-    start = None
+    start = None #補間開始場所
     length = len(sequence)
     t = 0
     while t < length:
@@ -43,20 +43,23 @@ def xyxy_interpolate(sequence):
             start = t
         elif sequence[t] is not None and start is not None and start_xyxy is not None:
             #print(start, t)
+            assert sequence[start] is None
             end_xyxy = sequence[t]
             start_min_x, start_min_y, start_max_x, start_max_y = start_xyxy
             end_min_x, end_min_y, end_max_x, end_max_y = end_xyxy
-            min_x = linspace(start_min_x, end_min_x, t - start)
-            min_y = linspace(start_min_y, end_min_y, t - start)
-            max_x = linspace(start_max_x, end_max_x, t - start)
-            max_y = linspace(start_max_y, end_max_y, t - start)
+            min_x = linspace(start_min_x, end_min_x, t - start + 2)[1:-1]
+            min_y = linspace(start_min_y, end_min_y, t - start + 2)[1:-1]
+            max_x = linspace(start_max_x, end_max_x, t - start + 2)[1:-1]
+            max_y = linspace(start_max_y, end_max_y, t - start + 2)[1:-1]
             for i in range(t - start):
                 sequence[start + i] = [min_x[i], min_y[i], max_x[i], max_y[i]]
             start = None
+            start_xyxy = sequence[t]
         elif sequence[t] is not None and start is not None and start_xyxy is None:
             for i in range(t - start):
                 sequence[start + i] = sequence[t].copy()
             start = None
+            start_xyxy = sequence[t]
         t += 1
     return sequence
 def analysis(state, action, device):
@@ -163,7 +166,7 @@ def analysis(state, action, device):
             effected_moving = xyxy_center_distance(current_xyxy, next_xyxy).clamp(0, 25).div(25).item()
             if effected_moving == 0 and (action[t, LEFT] or action[t, RIGHT]):
                 effected_moving = -1
-        elif action[t, LEFT] and action[t, RIGHT]:
+        elif action[t, LEFT] or action[t, RIGHT]:
             effected_moving = 1
         effected_moving_list.append(effected_moving)
     # 発見した距離
