@@ -289,7 +289,7 @@ def worker(**kwargs):
         resume()
         # episode
         episode_iter = EpisodeBatchIterator(EpisodeIterator(), episode_batches, episode_steps)
-        with SummaryWriter(kwargs['log_dir']) as writer:
+        with SummaryWriter(kwargs['log_dir'], purge_step=process_step) as writer:
             hidden = None
             while True:
                 episode = next(episode_iter)
