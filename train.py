@@ -12,14 +12,14 @@ from torchvision.transforms.functional import to_pil_image
 from torch.multiprocessing import Queue, Lock, Value, Event, Process
 # project
 import maplestory
-from models import dwcnn128
+from models import dwcnn128 as model_builder
 from environment import worker as environemnt_worker
 from analyzer import worker as analyzer_worker
 from trainer import worker as trainer_worker
 if __name__ == '__main__':
     torch.multiprocessing.set_start_method('spawn') #PyTorch初期化後のforkで子プロセスがデッドロックするのを避けるため、spawnを使う
     stop = Event()
-    model = dwcnn128(maplestory.window.width, maplestory.window.height)
+    model = model_builder(maplestory.window.width, maplestory.window.height)
     model_state_dict = {key: value.clone().share_memory_() for key, value in model.state_dict().items()}
     environment_episode_queue = Queue(maxsize=2)
     analyzed_episode_queue = Queue(maxsize=2)
@@ -41,6 +41,7 @@ if __name__ == '__main__':
             stop=stop,
             state=state,
             state_ready=state_ready,
+            model_builder=model_builder,
             model_state_dict=model_state_dict,
             model_state_version=model_state_version,
             model_state_lock=model_state_lock,
@@ -61,6 +62,7 @@ if __name__ == '__main__':
     # trainer
     trainer_process = Process(target=trainer_worker, kwargs=dict(
         device=torch.device('cuda'),
+        model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,

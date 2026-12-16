@@ -21,8 +21,6 @@ from torch.utils.tensorboard import SummaryWriter
 from playwright.async_api import async_playwright
 # maplestory
 import maplestory
-# models
-from models import dwcnn128
 URL = (Path(__file__).parent / 'web/index.html').resolve().as_uri()
 from const import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT, ACTION, KEY, LABEL
 def worker(**kwargs):
@@ -40,7 +38,7 @@ def worker(**kwargs):
     torch.set_num_threads(1)
     state = kwargs['state']
     process = current_process()
-    model = dwcnn128(maplestory.window.width, maplestory.window.height).to(kwargs['device'])
+    model = kwargs['model_builder'](maplestory.window.width, maplestory.window.height).to(kwargs['device'])
     model_state_version = None
     page = None
     cdp_session = None
@@ -242,14 +240,15 @@ def worker(**kwargs):
             kwargs['output_episode_queue'].put(None)
     run(main())
 if __name__ == '__main__':
+    from models import dwcnn128 as model_builder
     stop = Event()
-    model = dwcnn128(maplestory.window.width, maplestory.window.height)
+    model = model_builder(maplestory.window.width, maplestory.window.height)
     model_state_dict = {key: value.clone().share_memory_() for key, value in model.state_dict().items()}
     environment_episode_queue = Queue()
     message_queue = Queue()
     model_state_lock = Lock()
     model_state_version = Value('f', 0)
-    log_dir = Path('log/environment')
+    log_dir = Path('log/dummy')
     # environemnt
     environment_process_count = 2
     environment_process_list = list()
@@ -264,6 +263,7 @@ if __name__ == '__main__':
             stop=stop,
             state=state,
             state_ready=state_ready,
+            model_builder=model_builder,
             model_state_dict=model_state_dict,
             model_state_version=model_state_version,
             model_state_lock=model_state_lock,

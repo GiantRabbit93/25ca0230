@@ -12,7 +12,6 @@ from torch.multiprocessing import Process, Event, current_process
 # tensorboard
 from torch.utils.tensorboard import SummaryWriter
 # project
-from models import dwcnn128
 import maplestory
 def EpisodeSequenceIterator(episode_iter, steps):
     assert steps > 0
@@ -141,7 +140,7 @@ def worker(**kwargs):
     critic_loss_factor = .5
     max_grad_norm = 10
     # model
-    model = dwcnn128(maplestory.window.width, maplestory.window.height).to(kwargs['device'])
+    model = kwargs['model_builder'](maplestory.window.width, maplestory.window.height).to(kwargs['device'])
     model.load_state_dict(kwargs['model_state_dict'])
     optimizer = Adam(model.parameters(), lr=learning_rate)
     def message_log(message):
@@ -350,8 +349,9 @@ def worker(**kwargs):
 if __name__ == '__main__':
     from collections import deque
     from torch.multiprocessing import Queue, Value, Lock
+    from models import dwcnn128 as model_builder
     stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('train').glob('episode-*.pth'))]
-    model = dwcnn128(maplestory.window.width, height=maplestory.window.height)
+    model = model_builder(maplestory.window.width, height=maplestory.window.height)
     model_state_dict = {key: value.clone().share_memory_() for key,value in model.state_dict().items()}
     model_state_version = Value('f', 0)
     model_state_lock = Lock()
@@ -360,6 +360,7 @@ if __name__ == '__main__':
     # trainer
     trainer_process = Process(target=worker, kwargs=dict(
         device=torch.device('cpu'),
+        model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
