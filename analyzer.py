@@ -8,8 +8,7 @@ from torch.multiprocessing import current_process
 from torch.utils.tensorboard import SummaryWriter
 # maplestory
 from maplestory import character, money, equipment, head, town, damage, window
-# maplestory
-from environment import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT
+from const import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT
 def analyzed_to_reward(analyzed):
     reward = torch.zeros(analyzed['length'], dtype=torch.float)
     #reward -= .01

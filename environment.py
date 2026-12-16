@@ -24,10 +24,7 @@ import maplestory
 # models
 from models import dwcnn128
 URL = (Path(__file__).parent / 'web/index.html').resolve().as_uri()
-LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT = range(7)
-ACTION = (LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT)
-KEY = {LEFT:'ArrowLeft', RIGHT:'ArrowRight', ATTACK:'Z', JUMP:'Control', PICKUP:'Shift', POTION:'A', TELEPORT:'F'}
-LABEL = {LEFT:'LEFT', RIGHT:'RIGHT', ATTACK:'ATTACK', JUMP:'JUMP', PICKUP:'PICKUP', POTION:'POTION', TELEPORT:'TELEPORT'}
+from const import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT, ACTION, KEY, LABEL
 def worker(**kwargs):
     assert 'worker_id' in kwargs
     assert 'device' in kwargs
