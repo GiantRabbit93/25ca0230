@@ -6,6 +6,7 @@ from .dwcnn256_gru64 import build as dwcnn256_gru64
 from .dwcnn256_gru32 import build as dwcnn256_gru32
 from .dwcnn256 import build as dwcnn256
 from .dwcnn128_gru128 import build as dwcnn128_gru128
+from .dwcnn128_p4x6gru128_linear128 import build as dwcnn128_p4x6gru128_linear128
 from .dwcnn128p4x6_gru128 import build as dwcnn128p4x6_gru128
 from .dwcnn128p4x6_gru128_linear128 import build as dwcnn128p4x6_gru128_linear128
 from .dwcnn128_gru64 import build as dwcnn128_gru64
@@ -34,6 +35,7 @@ registry = dict(
     dwcnn256=dwcnn256,
     dwcnn128_gru128=dwcnn128_gru128,
     dwcnn128_gru64=dwcnn128_gru64,
+    dwcnn128_p4x6gru128_linear128=dwcnn128_p4x6gru128_linear128,
     dwcnn128p4x6_gru128=dwcnn128p4x6_gru128,
     dwcnn128p4x6_gru128_linear128=dwcnn128p4x6_gru128_linear128,
     dwcnn128p4x6_gru64=dwcnn128p4x6_gru64,
