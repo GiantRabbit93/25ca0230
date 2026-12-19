@@ -46,7 +46,7 @@ if __name__ == '__main__':
             model_state_version=model_state_version,
             model_state_lock=model_state_lock,
             output_episode_queue=environment_episode_queue,
-            log_dir=Path(f'log/{commit_id}'),
+            log_dir=Path(f'log/{commit_id}/train'),
             message_queue=message_queue
         )))
         environment_state_list.append(state)
@@ -56,7 +56,7 @@ if __name__ == '__main__':
         input_episode_queue=environment_episode_queue,
         output_episode_queue=analyzed_episode_queue,
         device=torch.device('cuda'),
-        log_dir=Path(f'log/{commit_id}'),
+        log_dir=Path(f'log/{commit_id}/train'),
         message_queue=message_queue
     ))
     # trainer
@@ -67,9 +67,9 @@ if __name__ == '__main__':
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
         input_episode_queue=analyzed_episode_queue,
-        log_dir=Path(f'log/{commit_id}'),
+        log_dir=Path(f'log/{commit_id}/train'),
         message_queue=message_queue,
-        checkpoint_dir=Path(f'checkpoint/{commit_id}'),
+        checkpoint_dir=Path(f'checkpoint/{commit_id}/train'),
     ))
     try:
         [process.start() for process in environment_process_list]

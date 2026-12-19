@@ -1,0 +1,210 @@
+# python
+from pathlib import Path
+from random import Random
+# pytorch
+import torch
+from torch.optim import Adam
+from torch.distributions import Bernoulli, Independent
+from torch.nn.functional import mse_loss
+from torch.nn.utils import clip_grad_norm_, get_total_norm
+# tensorboard
+from torch.utils.tensorboard import SummaryWriter
+# project
+from maplestory import window
+from analyzer import analysis, analyzed_to_reward
+from trainer import EpisodeBatchIterator, generalized_advantage_estimate
+def worker(**kwargs):
+    def EpisodeIterator(group, rng):
+        remaining_stem_list = []
+        while True:
+            if len(remaining_stem_list) == 0:
+                stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path(f'{kwargs['episode_dir']}/{group}').glob('episode-*.pth'))]
+                assert len(stem_list) > 0
+                remaining_stem_list = rng.sample(stem_list, len(stem_list))
+            stem = remaining_stem_list.pop()
+            episode_path = Path(f'{kwargs['episode_dir']}/{group}/episode-{stem}.pth')
+            reward_path = Path(f'{kwargs['reward_dir']}/{group}/reward-{stem}.pth')
+            episode = torch.load(episode_path)
+            length = len(episode['state']) - 1
+            assert length > 0
+            state = episode['state']
+            done = torch.zeros(length, dtype=torch.bool)
+            done[-1] = 1
+            action = episode['action'].float()
+            if reward_path.exists():
+                reward = torch.load(reward_path)
+            else:
+                reward = analyzed_to_reward(analysis(
+                    state=episode['state'],
+                    action=episode['action'],
+                    device=kwargs['device']
+                ))
+                reward_path.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(reward, reward_path)
+            assert len(episode['state']) - 1 == len(episode['action']) == len(reward)
+            dummpy_log_prob = torch.ones(length)
+            yield dict(
+                stem=stem,
+                state=state,
+                done=done,
+                action=action,
+                reward=reward,
+                log_prob=dummpy_log_prob
+            )
+    def process_batch_episode(episode, hidden, train):
+        state = episode['state'].to(kwargs['device'])
+        next_state = episode['next_state'].to(kwargs['device'])
+        action = episode['action'].to(kwargs['device'])
+        reward = episode['reward'].to(kwargs['device'])
+        done = episode['done'].to(kwargs['device'])
+        batches, steps = state.shape[:2]
+        assert next_state.shape == (batches, *state.shape[2:])
+        assert done.shape[:2] == (batches, steps)
+        assert action.shape[:2] == (batches, steps)
+        assert reward.shape[:2] == (batches, steps)
+        # stateに終端状態が含まらないこと
+        # next_stateは状態に応じて終端状態が含まる可能性があること
+        # evaluate
+        model.eval()
+        with torch.no_grad():
+            state_feature, final_hidden = model['encoder'](state, hidden, done)
+            # critic
+            next_state_feature, _ = model['encoder'](next_state.unsqueeze(1), final_hidden, None)
+            full_state_value = model['critic'](torch.cat((state_feature, next_state_feature), 1)).squeeze(-1)
+            predict_value = full_state_value[:, :-1]
+            predict_next_value = full_state_value[:, 1:]
+            advantage = generalized_advantage_estimate(
+                discount_factor=discount_factor,
+                decay_factor=decay_factor,
+                value=predict_value,
+                next_value=predict_next_value,
+                reward=reward,
+                done=done
+            )
+            target_value = predict_value + advantage
+        # update
+        model.train() #cudnn RNN backward can only be called in training modeを解決するため
+        state_feature, _ = model['encoder'](state, hidden, done)
+        # critic
+        value = model['critic'](state_feature).squeeze(-1)
+        critic_loss = mse_loss(value, target_value)
+        # actor
+        dist = Independent(Bernoulli(logits=model['actor'](state_feature)), 1)
+        log_prob = dist.log_prob(action)
+        entropy = dist.entropy()
+        actor_loss = (-log_prob - entropy_factor*entropy).mean()
+        loss = actor_loss_factor*actor_loss + critic_loss_factor*critic_loss
+        optimizer.zero_grad()
+        loss.backward()
+        if train:
+            unclipped_grad_norm = clip_grad_norm_(parameters, max_grad_norm)
+            optimizer.step()
+        else:
+            parameters_grad = [p.grad for p in parameters if p.grad is not None]
+            unclipped_grad_norm = get_total_norm(parameters_grad)
+        report = dict(
+            actor_loss=actor_loss.detach().cpu().item(),
+            critic_loss=critic_loss.detach().cpu().item(),
+            entropy=entropy.mean().detach().cpu().item(),
+            unclipped_grad_norm=unclipped_grad_norm.detach().cpu().item()
+        )
+        # 隠れ状態を更新
+        if train:
+            with torch.no_grad():
+                _, final_hidden = model['encoder'](state, hidden, done)
+        return report, final_hidden
+    model_seed = 0
+    episode_seed = 0
+    episode_batches = 2
+    episode_steps = 64
+    process_steps = 8192
+    learning_rate = .000_01
+    discount_factor = .99
+    decay_factor = .5
+    clip_range = .2
+    entropy_factor = .1
+    actor_loss_factor = 1
+    critic_loss_factor = .5
+    max_grad_norm = 10
+    for name, builder in kwargs['model_builder_dict'].items():
+        log_path = f'{kwargs['log_dir']}/{name}'
+        print(log_path)
+        with SummaryWriter(log_path) as writer:
+            # episode
+            train_episode_iter = EpisodeIterator('train', Random(episode_seed))
+            train_batch_episode_iter = EpisodeBatchIterator(train_episode_iter, episode_batches, episode_steps)
+            evaluate_episode_iter = EpisodeIterator('evaluate', Random(episode_seed))
+            evaluate_batch_episode_iter = EpisodeBatchIterator(evaluate_episode_iter, episode_batches, episode_steps)
+            # model
+            torch.manual_seed(model_seed)
+            model = builder(window.width, window.height).to(kwargs['device'])
+            parameters = list(model.parameters())
+            optimizer = Adam(parameters, lr=learning_rate)
+            # 実験状態
+            process_step = 0
+            train_hidden = None
+            evaluate_hidden = None
+            while process_step < process_steps:
+                # train
+                train_episode = next(train_batch_episode_iter)
+                train_report, train_hidden = process_batch_episode(
+                    episode=train_episode,
+                    hidden=train_hidden,
+                    train=True
+                )
+                writer.add_scalar('train/actor_loss', train_report['actor_loss'], process_step)
+                writer.add_scalar('train/critic_loss', train_report['critic_loss'], process_step)
+                writer.add_scalar('train/entropy', train_report['entropy'], process_step)
+                writer.add_scalar('train/unclipped_grad_norm', train_report['unclipped_grad_norm'], process_step)
+                # evaluate
+                evaluate_episode = next(evaluate_batch_episode_iter)
+                evaluate_report, evaluate_hidden = process_batch_episode(
+                    episode=evaluate_episode,
+                    hidden=evaluate_hidden,
+                    train=False
+                )
+                writer.add_scalar('evaluate/actor_loss', evaluate_report['actor_loss'], process_step)
+                writer.add_scalar('evaluate/critic_loss', evaluate_report['critic_loss'], process_step)
+                writer.add_scalar('evaluate/entropy', evaluate_report['entropy'], process_step)
+                writer.add_scalar('evaluate/unclipped_grad_norm', evaluate_report['unclipped_grad_norm'], process_step)
+                writer.add_scalar('memory/allocated', torch.cuda.memory_allocated(), process_step)
+                writer.add_scalar('memory/reserved', torch.cuda.memory_reserved(), process_step)
+                process_step += episode_steps
+                # プロット
+                print(
+                    f'name={name}'
+                    +' '+f'process_step={process_step:05d}'
+                    +' '+f'evaluate/actor_loss={evaluate_report['actor_loss']:.4f}'
+                )
+                if process_step % 4096 == 0:
+                    checkpoint_path = Path(f'{kwargs['checkpoint_dir']}/checkpoint-{name}-{process_step}.pth')
+                    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+                    torch.save(dict(
+                        model_seed=model_seed,
+                        episode_seed=episode_seed,
+                        episode_batches=episode_batches,
+                        episode_steps=episode_steps,
+                        process_steps=process_steps,
+                        learning_rate=learning_rate,
+                        discount_factor=discount_factor,
+                        decay_factor=decay_factor,
+                        clip_range=clip_range,
+                        entropy_factor=entropy_factor,
+                        actor_loss_factor=actor_loss_factor,
+                        critic_loss_factor=critic_loss_factor,
+                        max_grad_norm=max_grad_norm,
+                        optimizer_state_dict=optimizer.state_dict(),
+                        model_state_dict=model.state_dict()
+                    ), checkpoint_path)
+if __name__ == '__main__':
+    import models
+    from subprocess import check_output
+    commit_id = check_output(['git','rev-parse','--short','HEAD'], text=True).strip()
+    worker(
+        device=torch.device('cpu'),
+        episode_dir=Path('episode'),
+        reward_dir=Path(f'reward/{commit_id}'),
+        log_dir=Path(f'log/{commit_id}/imitate'),
+        checkpoint_dir=Path(f'checkpoint/{commit_id}/imitate'),
+        model_builder_dict=models.all
+    )
