@@ -6,7 +6,7 @@ from torch.nn import ModuleDict, Sequential, Conv2d, GroupNorm, AdaptiveAvgPool2
 from .Encoder import Encoder
 def build(width, height):
     image_features = 1024*ceil(height/32)*ceil(width/32)
-    hidden_features = 128
+    hidden_features = 8
     encoder_features = image_features + hidden_features
     encoder = Encoder(
         vision=Sequential(

@@ -5,45 +5,45 @@ from torch.nn import ModuleDict, Sequential, Conv2d, GroupNorm, AdaptiveAvgPool2
 # 共有
 from .Encoder import Encoder
 def build(width, height):
-    image_features = 256*ceil(height/32)*ceil(width/32)
-    hidden_features = 128
+    image_features = 512*ceil(height/32)*ceil(width/32)
+    hidden_features = 16
     encoder_features = image_features + hidden_features
     encoder = Encoder(
         vision=Sequential(
-            # 3->16
-            Conv2d(3, 16, 3, 2, 1, groups=1, bias=False),
-            GroupNorm(4, 16),
-            ReLU(),
-            # 16->32
-            Conv2d(16, 16, 3, 2, 1, groups=16, bias=False),
-            GroupNorm(4, 16),
-            ReLU(),
-            Conv2d(16, 32, 1, 1, 0, groups=1, bias=False),
-            GroupNorm(8, 32),
+            # 3->32
+            Conv2d(3, 32, 3, 2, 1, groups=1, bias=False),
+            GroupNorm(4, 32),
             ReLU(),
             # 32->64
             Conv2d(32, 32, 3, 2, 1, groups=32, bias=False),
-            GroupNorm(8, 32),
+            GroupNorm(4, 32),
             ReLU(),
             Conv2d(32, 64, 1, 1, 0, groups=1, bias=False),
-            GroupNorm(16, 64),
+            GroupNorm(8, 64),
             ReLU(),
             # 64->128
             Conv2d(64, 64, 3, 2, 1, groups=64, bias=False),
-            GroupNorm(16, 64),
+            GroupNorm(8, 64),
             ReLU(),
             Conv2d(64, 128, 1, 1, 0, groups=1, bias=False),
-            GroupNorm(32, 128),
+            GroupNorm(16, 128),
             ReLU(),
             # 128->256
             Conv2d(128, 128, 3, 2, 1, groups=128, bias=False),
-            GroupNorm(32, 128),
+            GroupNorm(16, 128),
             ReLU(),
             Conv2d(128, 256, 1, 1, 0, groups=1, bias=False),
-            GroupNorm(64, 256)
+            GroupNorm(64, 256),
+            ReLU(),
+            # 256->512
+            Conv2d(256, 256, 3, 2, 1, groups=256, bias=False),
+            GroupNorm(64, 256),
+            ReLU(),
+            Conv2d(256, 512, 1, 1, 0, groups=1, bias=False),
+            GroupNorm(128, 512)
         ),
         pooling=AdaptiveAvgPool2d((4, 6)),
-        recurrent=GRU(256*4*6, hidden_features, batch_first=True),
+        recurrent=GRU(512*4*6, hidden_features, batch_first=True),
     )
     actor = Sequential(
         Linear(encoder_features, 128),
