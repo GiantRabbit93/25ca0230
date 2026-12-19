@@ -1,4 +1,6 @@
 from .dwcnn1024_gru8 import build as dwcnn1024_gru8
+from .dwcnn1024_p4x6gru32_linear128 import build as dwcnn1024_p4x6gru32_linear128
+from .dwcnn1024_p4x6gru16_linear128 import build as dwcnn1024_p4x6gru16_linear128
 from .dwcnn1024_p4x6gru8_linear128 import build as dwcnn1024_p4x6gru8_linear128
 from .dwcnn1024 import build as dwcnn1024
 from .dwcnn512_gru16 import build as dwcnn512_gru16
@@ -30,6 +32,8 @@ from .raw import build as raw
 
 all = dict(
     dwcnn1024_gru8=dwcnn1024_gru8,
+    dwcnn1024_p4x6gru32_linear128=dwcnn1024_p4x6gru32_linear128,
+    dwcnn1024_p4x6gru16_linear128=dwcnn1024_p4x6gru16_linear128,
     dwcnn1024_p4x6gru8_linear128=dwcnn1024_p4x6gru8_linear128,
     dwcnn1024=dwcnn1024,
     dwcnn512_gru16=dwcnn512_gru16,
