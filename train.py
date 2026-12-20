@@ -1,5 +1,5 @@
 # python
-from sys import argv
+from argparse import ArgumentParser
 from pathlib import Path
 from tkinter import Tk, Label
 from PIL.ImageTk import PhotoImage
@@ -13,26 +13,31 @@ from torchvision.transforms.functional import to_pil_image
 from torch.multiprocessing import Queue, Lock, Value, Event, Process
 # project
 import maplestory
-from models import dwcnn128 as model_builder
+from models import builder_dict as model_builder_dict
 from environment import worker as environemnt_worker
 from analyzer import worker as analyzer_worker
 from trainer import worker as trainer_worker
 if __name__ == '__main__':
     torch.multiprocessing.set_start_method('spawn') #PyTorch初期化後のforkで子プロセスがデッドロックするのを避けるため、spawnを使う
+    parser = ArgumentParser()
+    parser.add_argument('model', choices=model_builder_dict, metavar='MODEL', help=f'Available models: {', '.join(model_builder_dict)}')
+    parser.add_argument('checkpoint', nargs='?', type=Path, help='Path to *.pth file')
+    args = parser.parse_args()
+    model_id = args.model
+    model_builder = model_builder_dict[model_id]
     stop = Event()
     model = model_builder(maplestory.window.width, maplestory.window.height)
-    if len(argv) == 2:
-        checkpoint_path = Path(argv[1])
-        assert checkpoint_path.exists()
+    if args.checkpoint is None:
+        checkpoint_id = 'random'
+    else:
+        checkpoint_path = args.checkpoint
+        if not checkpoint_path.is_file():
+            parser.error(f'checkpoint file not found: {checkpoint_path}')
         checkpoint = torch.load(checkpoint_path, map_location='cpu')
         model.load_state_dict(checkpoint['model_state_dict'])
         checkpoint_commit_id = checkpoint_path.parent.parent.name
         checkpoint_name = checkpoint_path.stem.removeprefix('checkpoint-')
-        initial_id = f'{checkpoint_commit_id}-{checkpoint_name}'
-    elif len(argv) == 1:
-        initial_id = 'random'
-    else:
-        raise ValueError('Usage: python train.py [checkpoint_path]')
+        checkpoint_id = f'{checkpoint_commit_id}-{checkpoint_name}'
     model_state_dict = {key: value.clone().share_memory_() for key, value in model.state_dict().items()}
     environment_episode_queue = Queue(maxsize=2)
     analyzed_episode_queue = Queue(maxsize=2)
@@ -59,7 +64,7 @@ if __name__ == '__main__':
             model_state_version=model_state_version,
             model_state_lock=model_state_lock,
             output_episode_queue=environment_episode_queue,
-            log_dir=Path(f'log/{commit_id}/train/{initial_id}'),
+            log_dir=Path(f'log/{commit_id}/train/{model_id}/{checkpoint_id}'),
             message_queue=message_queue
         )))
         environment_state_list.append(state)
@@ -69,7 +74,7 @@ if __name__ == '__main__':
         input_episode_queue=environment_episode_queue,
         output_episode_queue=analyzed_episode_queue,
         device=torch.device('cuda'),
-        log_dir=Path(f'log/{commit_id}/train/{initial_id}'),
+        log_dir=Path(f'log/{commit_id}/train/{model_id}/{checkpoint_id}'),
         message_queue=message_queue
     ))
     # trainer
@@ -80,9 +85,9 @@ if __name__ == '__main__':
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
         input_episode_queue=analyzed_episode_queue,
-        log_dir=Path(f'log/{commit_id}/train/{initial_id}'),
+        log_dir=Path(f'log/{commit_id}/train/{model_id}/{checkpoint_id}'),
         message_queue=message_queue,
-        checkpoint_dir=Path(f'checkpoint/{commit_id}/train/{initial_id}'),
+        checkpoint_dir=Path(f'checkpoint/{commit_id}/train/{model_id}/{checkpoint_id}'),
     ))
     try:
         [process.start() for process in environment_process_list]

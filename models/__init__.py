@@ -34,7 +34,7 @@ from .cnn128 import build as cnn128
 from .cnn128_gru128 import build as cnn128_gru128
 from .raw import build as raw
 
-all = dict(
+builder_dict = dict(
     dwcnn1024_gru8_linear128=dwcnn1024_gru8_linear128,
     dwcnn1024_gru8=dwcnn1024_gru8,
     dwcnn1024_p4x6gru32_linear128=dwcnn1024_p4x6gru32_linear128,

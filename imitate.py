@@ -206,5 +206,5 @@ if __name__ == '__main__':
         reward_dir=Path(f'reward/{commit_id}'),
         log_dir=Path(f'log/{commit_id}/imitate'),
         checkpoint_dir=Path(f'checkpoint/{commit_id}/imitate'),
-        model_builder_dict=models.all
+        model_builder_dict=models.builder_dict
     )
