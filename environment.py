@@ -300,9 +300,9 @@ if __name__ == '__main__':
                 map_location=torch.device('cpu')
             )
             with model_state_lock:
-                [model_state_dict[key].copy_(value) for key, value in checkpoint['state_dict'].items()]
+                [model_state_dict[key].copy_(value) for key, value in checkpoint['model_state_dict'].items()]
                 model_state_version.value = monotonic()
-            print('[test] state_dict has been published')
+            print('[test] model_state_dict has been published')
         root.after(20*1000, publish)
         root.mainloop()
         stop.set()

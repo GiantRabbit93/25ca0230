@@ -269,8 +269,8 @@ def worker(**kwargs):
         assert actor_loss_factor == checkpoint['actor_loss_factor']
         assert critic_loss_factor == checkpoint['critic_loss_factor']
         assert max_grad_norm == checkpoint['max_grad_norm']
-        model.load_state_dict(checkpoint['state_dict'])
-        optimizer.load_state_dict(checkpoint['optimizer'])
+        model.load_state_dict(checkpoint['model_state_dict'])
+        optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
 
         with kwargs['model_state_lock']:
             [kwargs['model_state_dict'][key].copy_(value) for key, value in model.state_dict().items()]
@@ -339,8 +339,8 @@ def worker(**kwargs):
                         actor_loss_factor=actor_loss_factor,
                         critic_loss_factor=critic_loss_factor,
                         max_grad_norm=max_grad_norm,
-                        optimizer=optimizer.state_dict(),
-                        state_dict=model.state_dict()
+                        optimizer_state_dict=optimizer.state_dict(),
+                        model_state_dict=model.state_dict()
                     )
                     torch.save(checkpoint, checkpoint_path)
                     checkpoint_step_path = kwargs['checkpoint_dir'].joinpath(f'checkpoint-{process_step}.pth')
