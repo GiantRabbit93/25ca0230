@@ -65,14 +65,14 @@ def worker(**kwargs):
                 reward_path.parent.mkdir(parents=True, exist_ok=True)
                 torch.save(reward, reward_path)
             assert len(episode['state']) - 1 == len(episode['action']) == len(reward)
-            dummpy_log_prob = torch.ones(length)
+            dummy_log_prob = torch.ones(length)
             yield dict(
                 stem=stem,
                 state=state,
                 done=done,
                 action=action,
                 reward=reward,
-                log_prob=dummpy_log_prob
+                log_prob=dummy_log_prob
             )
     def process_batch_episode(episode, hidden, train):
         state = episode['state'].to(device)

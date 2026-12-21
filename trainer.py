@@ -117,19 +117,24 @@ def proximal_actor_loss(clip_range, entropy_factor, advantage, log_prob, old_log
     loss = (-torch.min(unclipped_objective, clipped_objective) - entropy_factor*entropy).mean()
     return loss
 def worker(**kwargs):
-    assert 'device' in kwargs
-    assert 'model_state_dict' in kwargs
-    assert 'model_state_lock' in kwargs
-    assert 'model_state_version' in kwargs
-    assert 'input_episode_queue' in kwargs
-    assert 'message_queue' in kwargs
-    assert 'log_dir' in kwargs
-    assert 'checkpoint_dir' in kwargs
     process = current_process()
     torch.set_num_threads(1)
+    commit_id = kwargs['commit_id']
+    episode_batches = kwargs['episode_batches']
+    episode_steps = kwargs['episode_steps']
+    checkpoint_interval = kwargs['checkpoint_interval']
+    assert checkpoint_interval > 0
+    assert checkpoint_interval % episode_steps == 0
+    device = kwargs['device']
+    model_builder = kwargs['model_builder']
+    model_state_lock = kwargs['model_state_lock']
+    model_state_dict = kwargs['model_state_dict']
+    model_state_version = kwargs['model_state_version']
+    input_episode_queue = kwargs['input_episode_queue']
+    message_queue = kwargs['message_queue']
+    log_dir = kwargs['log_dir']
+    checkpoint_dir = kwargs['checkpoint_dir']
     process_step = 0
-    episode_batches = 4
-    episode_steps = 16
     learning_rate = .000_01
     discount_factor = .99
     decay_factor = .5
@@ -140,15 +145,15 @@ def worker(**kwargs):
     critic_loss_factor = .5
     max_grad_norm = 10
     # model
-    model = kwargs['model_builder'](maplestory.window.width, maplestory.window.height).to(kwargs['device'])
-    model.load_state_dict(kwargs['model_state_dict'])
+    model = model_builder(maplestory.window.width, maplestory.window.height).to(device)
+    model.load_state_dict(model_state_dict)
     optimizer = Adam(model.parameters(), lr=learning_rate)
     def message_log(message):
-        kwargs['message_queue'].put(f'[trainer] pid={process.pid} {message}')
+        message_queue.put(f'[trainer] pid={process.pid} {message}')
     def EpisodeIterator():
         while True:
             start = monotonic()
-            episode = kwargs['input_episode_queue'].get()
+            episode = input_episode_queue.get()
             if episode is None:
                 yield None #エピソード終了
                 break
@@ -167,12 +172,12 @@ def worker(**kwargs):
             log_prob = episode['log_prob']
             yield dict(stem=stem, state=state, action=action, reward=reward, done=done, log_prob=log_prob)
     def process_batch_episode(model, optimizer, episode, hidden):
-        state = episode['state'].to(kwargs['device'])
-        next_state = episode['next_state'].to(kwargs['device'])
-        action = episode['action'].to(kwargs['device'])
-        reward = episode['reward'].to(kwargs['device'])
-        done = episode['done'].to(kwargs['device'])
-        old_log_prob = episode['log_prob'].to(kwargs['device'])
+        state = episode['state'].to(device)
+        next_state = episode['next_state'].to(device)
+        action = episode['action'].to(device)
+        reward = episode['reward'].to(device)
+        done = episode['done'].to(device)
+        old_log_prob = episode['log_prob'].to(device)
         batches, steps = state.shape[:2]
         assert next_state.shape == (batches, *state.shape[2:])
         assert done.shape[:2] == (batches, steps)
@@ -249,7 +254,7 @@ def worker(**kwargs):
         return report, final_hidden
     def resume():
         nonlocal process_step
-        checkpoint_path = kwargs['checkpoint_dir'].joinpath('checkpoint.pth')
+        checkpoint_path = checkpoint_dir.joinpath('checkpoint.pth')
         if not checkpoint_path.exists():
             message_log(f'checkpoint not found checkpoint_path={checkpoint_path}')
             return 
@@ -258,6 +263,7 @@ def worker(**kwargs):
             weights_only=False,
             map_location=torch.device('cpu')
         )
+        assert commit_id == checkpoint['commit_id']
         assert episode_batches == checkpoint['episode_batches']
         assert episode_steps == checkpoint['episode_steps']
         assert learning_rate == checkpoint['learning_rate']
@@ -272,9 +278,9 @@ def worker(**kwargs):
         model.load_state_dict(checkpoint['model_state_dict'])
         optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
 
-        with kwargs['model_state_lock']:
-            [kwargs['model_state_dict'][key].copy_(value) for key, value in model.state_dict().items()]
-            kwargs['model_state_version'].value = monotonic()
+        with model_state_lock:
+            [model_state_dict[key].copy_(value) for key, value in model.state_dict().items()]
+            model_state_version.value = monotonic()
 
         process_step = checkpoint['process_step']
         message_log(
@@ -288,13 +294,13 @@ def worker(**kwargs):
         resume()
         # episode
         episode_iter = EpisodeBatchIterator(EpisodeIterator(), episode_batches, episode_steps)
-        with SummaryWriter(kwargs['log_dir'], purge_step=process_step) as writer:
+        with SummaryWriter(log_dir, purge_step=process_step) as writer:
             hidden = None
             while True:
                 episode = next(episode_iter)
                 if episode is None:
                     message_log(f'episode is None, exiting worker')
-                    kwargs['message_queue'].put(None)
+                    message_queue.put(None)
                     break
                 message_log(f'process_batch_episode start process_step={process_step}')
                 report, hidden = process_batch_episode(
@@ -311,9 +317,9 @@ def worker(**kwargs):
                     +' '+f'entropy_mean={sum(report["entropy"])/update_steps:.6f}'
                     +' '+f'unclipped_grad_norm_mean={sum(report["unclipped_grad_norm"])/update_steps:.6f}'
                 )
-                with kwargs['model_state_lock']:
-                    [kwargs['model_state_dict'][key].copy_(value) for key, value in model.state_dict().items()]
-                    kwargs['model_state_version'].value = monotonic()
+                with model_state_lock:
+                    [model_state_dict[key].copy_(value) for key, value in model.state_dict().items()]
+                    model_state_version.value = monotonic()
                 message_log(f'model_state_dict has been published process_step={process_step}')
                 # tensorboard
                 writer.add_scalar('trainer/reward_sum', episode['reward'].sum(), process_step)
@@ -323,10 +329,11 @@ def worker(**kwargs):
                 writer.add_scalar('trainer/unclipped_grad_norm_mean', sum(report['unclipped_grad_norm'])/update_steps, process_step)
                 process_step += episode_steps
                 # checkpoint
-                if process_step % 4096 == 0:
-                    kwargs['checkpoint_dir'].mkdir(parents=True, exist_ok=True)
-                    checkpoint_path = kwargs['checkpoint_dir'].joinpath('checkpoint.pth')
+                if process_step % checkpoint_interval == 0:
+                    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                    checkpoint_path = checkpoint_dir.joinpath('checkpoint.pth')
                     checkpoint = dict(
+                        commit_id=commit_id,
                         episode_batches=episode_batches,
                         episode_steps=episode_steps,
                         process_step=process_step,
@@ -343,14 +350,16 @@ def worker(**kwargs):
                         model_state_dict=model.state_dict()
                     )
                     torch.save(checkpoint, checkpoint_path)
-                    checkpoint_step_path = kwargs['checkpoint_dir'].joinpath(f'checkpoint-{process_step}.pth')
+                    checkpoint_step_path = checkpoint_dir.joinpath(f'checkpoint-{process_step}.pth')
                     torch.save(checkpoint, checkpoint_step_path)
     main()
 if __name__ == '__main__':
     from collections import deque
+    from subprocess import check_output
     from torch.multiprocessing import Queue, Value, Lock
     from models import dwcnn128 as model_builder
-    stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('train').glob('episode-*.pth'))]
+    commit_id = check_output(['git','rev-parse','--short','HEAD'], text=True).strip()
+    stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('episode/train').glob('episode-*.pth'))]
     model = model_builder(maplestory.window.width, height=maplestory.window.height)
     model_state_dict = {key: value.clone().share_memory_() for key,value in model.state_dict().items()}
     model_state_version = Value('f', 0)
@@ -359,29 +368,33 @@ if __name__ == '__main__':
     message_queue = Queue()
     # trainer
     trainer_process = Process(target=worker, kwargs=dict(
+        commit_id=commit_id,
         device=torch.device('cpu'),
+        episode_batches=4,
+        episode_steps=16,
+        checkpoint_interval=4096,
         model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
         input_episode_queue=analyzed_episode_queue,
         message_queue=message_queue,
-        log_dir=Path('log/dummpy'),
-        checkpoint_dir=Path('checkpoint/dummpy'),
+        log_dir=Path('log/dummy'),
+        checkpoint_dir=Path('checkpoint/dummy'),
     ))
     try:
         trainer_process.start()
         for stem in stem_list[:6]:
-            episode = torch.load(f'train/episode-{stem}.pth')
-            dummpy_reward = torch.randn(len(episode['action']))
-            dummpy_log_prob = torch.randn(len(episode['action']))
+            episode = torch.load(f'episode/train/episode-{stem}.pth')
+            dummy_reward = torch.randn(len(episode['action']))
+            dummy_log_prob = torch.randn(len(episode['action']))
             analyzed_episode_queue.put(dict(
                 stem=stem,
                 state=episode['state'],
                 action=episode['action'],
                 elapsed=episode['elapsed'],
-                log_prob=dummpy_log_prob,
-                reward=dummpy_reward
+                log_prob=dummy_log_prob,
+                reward=dummy_reward
             ))
         analyzed_episode_queue.put(None)
         while True:

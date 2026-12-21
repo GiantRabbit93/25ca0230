@@ -303,13 +303,13 @@ if __name__ == '__main__':
             episode_path = f'train/episode-{stem}.pth'
             print(episode_path)
             episode = torch.load(episode_path)
-            dummpy_log_prob = torch.randn(len(episode['action']))
+            dummy_log_prob = torch.randn(len(episode['action']))
             environment_episode_queue.put(dict(
                 worker_id=-1,
                 stem=stem,
                 state=episode['state'],
                 action=episode['action'],
-                log_prob=dummpy_log_prob,
+                log_prob=dummy_log_prob,
                 elapsed=episode['elapsed']
             ))
             print(analyzed_episode_queue.get())

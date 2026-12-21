@@ -18,11 +18,35 @@ from environment import worker as environemnt_worker
 from analyzer import worker as analyzer_worker
 from trainer import worker as trainer_worker
 if __name__ == '__main__':
+    available_device_list = ['cpu']
+    default_device = 'cpu'
+    if torch.cuda.is_available():
+        available_device_list.append('cuda')
+        default_device = 'cuda'
     torch.multiprocessing.set_start_method('spawn') #PyTorch初期化後のforkで子プロセスがデッドロックするのを避けるため、spawnを使う
     parser = ArgumentParser()
     parser.add_argument('model', choices=model_builder_dict, metavar='MODEL', help=f'Available models: {', '.join(model_builder_dict)}')
-    parser.add_argument('checkpoint', nargs='?', type=Path, help='Path to *.pth file')
+    parser.add_argument('--checkpoint', metavar='CHECKPOINT_PATH', type=Path)
+    parser.add_argument('--environment_process_count', type=int, default=2)
+    parser.add_argument('--episode_batches', type=int, default=2)
+    parser.add_argument('--episode_steps', type=int, default=16)
+    parser.add_argument('--checkpoint_interval', type=int, default=8192)
+    parser.add_argument('--device', choices=available_device_list, default=default_device)
     args = parser.parse_args()
+    if args.checkpoint is not None and not args.checkpoint.is_file():
+        parser.error(f'checkpoint file not found: {args.checkpoint}')
+    if not args.environment_process_count > 0:
+        parser.error('environment_process_count must be positive')
+    if not args.episode_batches > 0:
+        parser.error('episode_batches must be positive')
+    if not args.episode_steps > 0:
+        parser.error('episode_steps must be positive')
+    if not args.checkpoint_interval > 0:
+        parser.error('checkpoint_interval must be positive')
+    if not args.checkpoint_interval % args.episode_steps == 0:
+        parser.error(f'episode_steps must divide {args.checkpoint_interval}')
+    commit_id = check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    short_commit_id = commit_id[:7]
     model_id = args.model
     model_builder = model_builder_dict[model_id]
     stop = Event()
@@ -30,10 +54,7 @@ if __name__ == '__main__':
     if args.checkpoint is None:
         checkpoint_id = 'random'
     else:
-        checkpoint_path = args.checkpoint
-        if not checkpoint_path.is_file():
-            parser.error(f'checkpoint file not found: {checkpoint_path}')
-        checkpoint = torch.load(checkpoint_path, map_location='cpu')
+        checkpoint = torch.load(args.checkpoint, map_location='cpu')
         model.load_state_dict(checkpoint['model_state_dict'])
         checkpoint_id = '{}-{}x{}-{}'.format(
             checkpoint['commit_id'][:7],
@@ -41,15 +62,19 @@ if __name__ == '__main__':
             checkpoint['episode_steps'],
             checkpoint['process_step']
         )
+    episode_batches = args.episode_batches
+    episode_steps = args.episode_steps
+    checkpoint_interval = args.checkpoint_interval
+    log_dir = Path(f'log/{short_commit_id}/train/{model_id}/{checkpoint_id}/{episode_batches}x{episode_steps}/')
+    checkpoint_dir = Path(f'checkpoint/{short_commit_id}/train/{model_id}/{checkpoint_id}/{episode_batches}x{episode_steps}/')
     model_state_dict = {key: value.clone().share_memory_() for key, value in model.state_dict().items()}
     environment_episode_queue = Queue(maxsize=2)
     analyzed_episode_queue = Queue(maxsize=2)
     message_queue = Queue()
     model_state_lock = Lock()
     model_state_version = Value('f', 0)
-    commit_id = check_output(['git','rev-parse','--short','HEAD'], text=True).strip()
     # environemnt
-    environment_process_count = 2
+    environment_process_count = args.environment_process_count
     environment_process_list = list()
     environment_state_list = list()
     environment_state_ready_list = list()
@@ -58,7 +83,7 @@ if __name__ == '__main__':
         state_ready = Event()
         environment_process_list.append(Process(target=environemnt_worker, kwargs=dict(
             worker_id=worker_id + 1,
-            device=torch.device('cuda'),
+            device=args.device,
             stop=stop,
             state=state,
             state_ready=state_ready,
@@ -67,7 +92,7 @@ if __name__ == '__main__':
             model_state_version=model_state_version,
             model_state_lock=model_state_lock,
             output_episode_queue=environment_episode_queue,
-            log_dir=Path(f'log/{commit_id}/train/{model_id}/{checkpoint_id}'),
+            log_dir=log_dir,
             message_queue=message_queue
         )))
         environment_state_list.append(state)
@@ -76,21 +101,25 @@ if __name__ == '__main__':
     analyzer_process = Process(target=analyzer_worker, kwargs=dict(
         input_episode_queue=environment_episode_queue,
         output_episode_queue=analyzed_episode_queue,
-        device=torch.device('cuda'),
-        log_dir=Path(f'log/{commit_id}/train/{model_id}/{checkpoint_id}'),
+        device=args.device,
+        log_dir=log_dir,
         message_queue=message_queue
     ))
     # trainer
     trainer_process = Process(target=trainer_worker, kwargs=dict(
-        device=torch.device('cuda'),
+        commit_id=commit_id,
+        device=args.device,
+        episode_batches=episode_batches,
+        episode_steps=episode_steps,
+        checkpoint_interval=checkpoint_interval,
         model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
         model_state_version=model_state_version,
         input_episode_queue=analyzed_episode_queue,
-        log_dir=Path(f'log/{commit_id}/train/{model_id}/{checkpoint_id}'),
+        log_dir=log_dir,
         message_queue=message_queue,
-        checkpoint_dir=Path(f'checkpoint/{commit_id}/train/{model_id}/{checkpoint_id}'),
+        checkpoint_dir=checkpoint_dir,
     ))
     try:
         [process.start() for process in environment_process_list]
