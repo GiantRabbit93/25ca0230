@@ -14,16 +14,39 @@ from maplestory import window
 from analyzer import analysis, analyzed_to_reward
 from trainer import EpisodeBatchIterator, generalized_advantage_estimate
 def worker(**kwargs):
+    model_seed = 0
+    episode_seed = 0
+    commit_id = kwargs['commit_id']
+    episode_batches = kwargs['episode_batches']
+    episode_steps = kwargs['episode_steps']
+    process_steps = kwargs['process_steps']
+    checkpoint_interval = kwargs['checkpoint_interval']
+    assert checkpoint_interval > 0
+    assert checkpoint_interval % episode_steps == 0
+    assert process_steps % episode_steps == 0
+    device = kwargs['device']
+    episode_dir = kwargs['episode_dir']
+    reward_dir =  kwargs['reward_dir']
+    log_dir = kwargs['log_dir']
+    checkpoint_dir = kwargs['checkpoint_dir']
+    model_builder_dict = kwargs['model_builder_dict']
+    learning_rate = .000_01
+    discount_factor = .99
+    decay_factor = .5
+    entropy_factor = .1
+    actor_loss_factor = 1
+    critic_loss_factor = .5
+    max_grad_norm = 10
     def EpisodeIterator(group, rng):
         remaining_stem_list = []
         while True:
             if len(remaining_stem_list) == 0:
-                stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path(f'{kwargs['episode_dir']}/{group}').glob('episode-*.pth'))]
+                stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path(f'{episode_dir}/{group}').glob('episode-*.pth'))]
                 assert len(stem_list) > 0
                 remaining_stem_list = rng.sample(stem_list, len(stem_list))
             stem = remaining_stem_list.pop()
-            episode_path = Path(f'{kwargs['episode_dir']}/{group}/episode-{stem}.pth')
-            reward_path = Path(f'{kwargs['reward_dir']}/{group}/reward-{stem}.pth')
+            episode_path = Path(f'{episode_dir}/{group}/episode-{stem}.pth')
+            reward_path = Path(f'{reward_dir}/{group}/reward-{stem}.pth')
             episode = torch.load(episode_path)
             length = len(episode['state']) - 1
             assert length > 0
@@ -37,7 +60,7 @@ def worker(**kwargs):
                 reward = analyzed_to_reward(analysis(
                     state=episode['state'],
                     action=episode['action'],
-                    device=kwargs['device']
+                    device=device
                 ))
                 reward_path.parent.mkdir(parents=True, exist_ok=True)
                 torch.save(reward, reward_path)
@@ -52,11 +75,11 @@ def worker(**kwargs):
                 log_prob=dummpy_log_prob
             )
     def process_batch_episode(episode, hidden, train):
-        state = episode['state'].to(kwargs['device'])
-        next_state = episode['next_state'].to(kwargs['device'])
-        action = episode['action'].to(kwargs['device'])
-        reward = episode['reward'].to(kwargs['device'])
-        done = episode['done'].to(kwargs['device'])
+        state = episode['state'].to(device)
+        next_state = episode['next_state'].to(device)
+        action = episode['action'].to(device)
+        reward = episode['reward'].to(device)
+        done = episode['done'].to(device)
         batches, steps = state.shape[:2]
         assert next_state.shape == (batches, *state.shape[2:])
         assert done.shape[:2] == (batches, steps)
@@ -113,21 +136,8 @@ def worker(**kwargs):
             with torch.no_grad():
                 _, final_hidden = model['encoder'](state, hidden, done)
         return report, final_hidden
-    model_seed = 0
-    episode_seed = 0
-    episode_batches = 2
-    episode_steps = 64
-    process_steps = 8192
-    learning_rate = .000_01
-    discount_factor = .99
-    decay_factor = .5
-    clip_range = .2
-    entropy_factor = .1
-    actor_loss_factor = 1
-    critic_loss_factor = .5
-    max_grad_norm = 10
-    for name, builder in kwargs['model_builder_dict'].items():
-        log_path = f'{kwargs['log_dir']}/{name}'
+    for model_id, builder in model_builder_dict.items():
+        log_path = f'{log_dir}/{model_id}/{episode_batches}x{episode_steps}'
         print(log_path)
         with SummaryWriter(log_path) as writer:
             # episode
@@ -137,7 +147,7 @@ def worker(**kwargs):
             evaluate_batch_episode_iter = EpisodeBatchIterator(evaluate_episode_iter, episode_batches, episode_steps)
             # model
             torch.manual_seed(model_seed)
-            model = builder(window.width, window.height).to(kwargs['device'])
+            model = builder(window.width, window.height).to(device)
             parameters = list(model.parameters())
             optimizer = Adam(parameters, lr=learning_rate)
             # 実験状態
@@ -172,23 +182,25 @@ def worker(**kwargs):
                 process_step += episode_steps
                 # プロット
                 print(
-                    f'name={name}'
+                    f'model_id={model_id}'
                     +' '+f'process_step={process_step:05d}'
                     +' '+f'evaluate/actor_loss={evaluate_report['actor_loss']:.4f}'
                 )
-                if process_step % 4096 == 0:
-                    checkpoint_path = Path(f'{kwargs['checkpoint_dir']}/checkpoint-{name}-{process_step}.pth')
+                if process_step % checkpoint_interval == 0 or process_step == process_steps:
+                    checkpoint_path = Path(f'{checkpoint_dir}/{model_id}/{episode_batches}x{episode_steps}/checkpoint-{process_step}.pth')
                     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
                     torch.save(dict(
+                        commit_id=commit_id,
+                        model_id=model_id,
                         model_seed=model_seed,
                         episode_seed=episode_seed,
                         episode_batches=episode_batches,
                         episode_steps=episode_steps,
                         process_steps=process_steps,
+                        process_step=process_step,
                         learning_rate=learning_rate,
                         discount_factor=discount_factor,
                         decay_factor=decay_factor,
-                        clip_range=clip_range,
                         entropy_factor=entropy_factor,
                         actor_loss_factor=actor_loss_factor,
                         critic_loss_factor=critic_loss_factor,
@@ -199,12 +211,18 @@ def worker(**kwargs):
 if __name__ == '__main__':
     import models
     from subprocess import check_output
-    commit_id = check_output(['git','rev-parse','--short','HEAD'], text=True).strip()
+    commit_id = check_output(['git','rev-parse','HEAD'], text=True).strip()
+    short_commit_id = commit_id[:7]
     worker(
+        commit_id=commit_id,
+        episode_batches=2,
+        episode_steps=64,
+        process_steps=65536,
+        checkpoint_interval=8192,
         device=torch.device('cpu'),
         episode_dir=Path('episode'),
-        reward_dir=Path(f'reward/{commit_id}'),
-        log_dir=Path(f'log/{commit_id}/imitate'),
-        checkpoint_dir=Path(f'checkpoint/{commit_id}/imitate'),
+        reward_dir=Path(f'reward/{short_commit_id}'),
+        log_dir=Path(f'log/{short_commit_id}/imitate'),
+        checkpoint_dir=Path(f'checkpoint/{short_commit_id}/imitate'),
         model_builder_dict=models.builder_dict
     )

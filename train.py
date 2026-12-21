@@ -35,9 +35,12 @@ if __name__ == '__main__':
             parser.error(f'checkpoint file not found: {checkpoint_path}')
         checkpoint = torch.load(checkpoint_path, map_location='cpu')
         model.load_state_dict(checkpoint['model_state_dict'])
-        checkpoint_commit_id = checkpoint_path.parent.parent.name
-        checkpoint_name = checkpoint_path.stem.removeprefix('checkpoint-')
-        checkpoint_id = f'{checkpoint_commit_id}-{checkpoint_name}'
+        checkpoint_id = '{}-{}x{}-{}'.format(
+            checkpoint['commit_id'][:7],
+            checkpoint['episode_batches'],
+            checkpoint['episode_steps'],
+            checkpoint['process_step']
+        )
     model_state_dict = {key: value.clone().share_memory_() for key, value in model.state_dict().items()}
     environment_episode_queue = Queue(maxsize=2)
     analyzed_episode_queue = Queue(maxsize=2)
