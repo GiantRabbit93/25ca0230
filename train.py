@@ -26,15 +26,16 @@ if __name__ == '__main__':
     torch.multiprocessing.set_start_method('spawn') #PyTorch初期化後のforkで子プロセスがデッドロックするのを避けるため、spawnを使う
     parser = ArgumentParser()
     parser.add_argument('model', choices=model_builder_dict, metavar='MODEL', help=f'Available models: {', '.join(model_builder_dict)}')
-    parser.add_argument('--checkpoint', metavar='CHECKPOINT_PATH', type=Path)
+    parser.add_argument('--checkpoint_path', metavar='CHECKPOINT_PATH', type=Path)
     parser.add_argument('--environment_process_count', type=int, default=2)
     parser.add_argument('--episode_batches', type=int, default=2)
     parser.add_argument('--episode_steps', type=int, default=16)
     parser.add_argument('--checkpoint_interval', type=int, default=8192)
+    parser.add_argument('--frozen_modules', choices=('encoder', 'actor', 'critic'), nargs='*', default=['encoder', 'actor'])
     parser.add_argument('--device', choices=available_device_list, default=default_device)
     args = parser.parse_args()
-    if args.checkpoint is not None and not args.checkpoint.is_file():
-        parser.error(f'checkpoint file not found: {args.checkpoint}')
+    if args.checkpoint_path is not None and not args.checkpoint_path.is_file():
+        parser.error(f'checkpoint file not found: {args.checkpoint_path}')
     if not args.environment_process_count > 0:
         parser.error('environment_process_count must be positive')
     if not args.episode_batches > 0:
@@ -45,28 +46,34 @@ if __name__ == '__main__':
         parser.error('checkpoint_interval must be positive')
     if not args.checkpoint_interval % args.episode_steps == 0:
         parser.error(f'episode_steps must divide {args.checkpoint_interval}')
+    if set(args.frozen_modules) == {'encoder', 'actor', 'critic'}:
+        parser.error('At least one module must remain trainable')
+    if set(args.frozen_modules) == {'actor', 'critic'}:
+        parser.error('At least one of actor or critic must remain trainable')
     commit_id = check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     short_commit_id = commit_id[:7]
     model_id = args.model
     model_builder = model_builder_dict[model_id]
     stop = Event()
     model = model_builder(maplestory.window.width, maplestory.window.height)
-    if args.checkpoint is None:
+    if args.checkpoint_path is None:
         checkpoint_id = 'random'
     else:
-        checkpoint = torch.load(args.checkpoint, map_location='cpu')
+        checkpoint = torch.load(args.checkpoint_path, map_location='cpu')
         model.load_state_dict(checkpoint['model_state_dict'])
-        checkpoint_id = '{}-{}x{}-{}'.format(
+        checkpoint_id = '{}-{}x{}f{}-{}'.format(
             checkpoint['commit_id'][:7],
             checkpoint['episode_batches'],
             checkpoint['episode_steps'],
+            ''.join([name[0] for name in ('encoder', 'actor', 'critic') if name in checkpoint['frozen_modules']]) or 'n',
             checkpoint['process_step']
         )
     episode_batches = args.episode_batches
     episode_steps = args.episode_steps
     checkpoint_interval = args.checkpoint_interval
-    log_dir = Path(f'log/{short_commit_id}/train/{model_id}/{checkpoint_id}/{episode_batches}x{episode_steps}/')
-    checkpoint_dir = Path(f'checkpoint/{short_commit_id}/train/{model_id}/{checkpoint_id}/{episode_batches}x{episode_steps}/')
+    short_frozen_name = ''.join([name[0] for name in ('encoder', 'actor', 'critic') if name in args.frozen_modules]) or 'n'
+    log_dir = Path(f'log/{short_commit_id}/train/{model_id}/{checkpoint_id}/b{episode_batches}x{episode_steps}f{short_frozen_name}/')
+    checkpoint_dir = Path(f'checkpoint/{short_commit_id}/train/{model_id}/{checkpoint_id}/b{episode_batches}x{episode_steps}f{short_frozen_name}/')
     model_state_dict = {key: value.clone().share_memory_() for key, value in model.state_dict().items()}
     environment_episode_queue = Queue(maxsize=2)
     analyzed_episode_queue = Queue(maxsize=2)
@@ -112,6 +119,7 @@ if __name__ == '__main__':
         episode_batches=episode_batches,
         episode_steps=episode_steps,
         checkpoint_interval=checkpoint_interval,
+        frozen_modules=args.frozen_modules,
         model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,

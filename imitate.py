@@ -21,6 +21,9 @@ def worker(**kwargs):
     episode_steps = kwargs['episode_steps']
     process_steps = kwargs['process_steps']
     checkpoint_interval = kwargs['checkpoint_interval']
+    frozen_modules = set(kwargs['frozen_modules'])
+    assert frozen_modules != {'encoder', 'actor', 'critic'}
+    assert frozen_modules != {'actor', 'critic'}
     assert checkpoint_interval > 0
     assert checkpoint_interval % episode_steps == 0
     assert process_steps % episode_steps == 0
@@ -34,8 +37,8 @@ def worker(**kwargs):
     discount_factor = .99
     decay_factor = .5
     entropy_factor = .1
-    actor_loss_factor = 1
-    critic_loss_factor = .5
+    actor_loss_factor = 1 if 'actor' not in frozen_modules else 0
+    critic_loss_factor = .5 if 'critic' not in frozen_modules else 0
     max_grad_norm = 10
     def EpisodeIterator(group, rng):
         remaining_stem_list = []
@@ -106,7 +109,7 @@ def worker(**kwargs):
             )
             target_value = predict_value + advantage
         # update
-        model.train() #cudnn RNN backward can only be called in training modeを解決するため
+        model.train()
         state_feature, _ = model['encoder'](state, hidden, done)
         # critic
         value = model['critic'](state_feature).squeeze(-1)
@@ -137,7 +140,9 @@ def worker(**kwargs):
                 _, final_hidden = model['encoder'](state, hidden, done)
         return report, final_hidden
     for model_id, builder in model_builder_dict.items():
-        log_path = f'{log_dir}/{model_id}/{episode_batches}x{episode_steps}'
+        short_frozen_name = ''.join([name[0] for name in ('encoder', 'actor', 'critic') if name in frozen_modules]) or 'n'
+        experiment_name = f'b{episode_batches}x{episode_steps}f{short_frozen_name}'
+        log_path = f'{log_dir}/{model_id}/{experiment_name}'
         print(log_path)
         with SummaryWriter(log_path) as writer:
             # episode
@@ -148,6 +153,7 @@ def worker(**kwargs):
             # model
             torch.manual_seed(model_seed)
             model = builder(window.width, window.height).to(device)
+            [model[module].requires_grad_(False) for module in frozen_modules]
             parameters = list(model.parameters())
             optimizer = Adam(parameters, lr=learning_rate)
             # 実験状態
@@ -187,7 +193,7 @@ def worker(**kwargs):
                     +' '+f'evaluate/actor_loss={evaluate_report['actor_loss']:.4f}'
                 )
                 if process_step % checkpoint_interval == 0 or process_step == process_steps:
-                    checkpoint_path = Path(f'{checkpoint_dir}/{model_id}/{episode_batches}x{episode_steps}/checkpoint-{process_step}.pth')
+                    checkpoint_path = Path(f'{checkpoint_dir}/{model_id}/{experiment_name}/checkpoint-{process_step}.pth')
                     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
                     torch.save(dict(
                         commit_id=commit_id,
@@ -198,6 +204,7 @@ def worker(**kwargs):
                         episode_steps=episode_steps,
                         process_steps=process_steps,
                         process_step=process_step,
+                        frozen_modules=frozen_modules,
                         learning_rate=learning_rate,
                         discount_factor=discount_factor,
                         decay_factor=decay_factor,
@@ -219,6 +226,7 @@ if __name__ == '__main__':
         episode_steps=64,
         process_steps=65536,
         checkpoint_interval=8192,
+        frozen_modules={'critic'},
         device=torch.device('cpu'),
         episode_dir=Path('episode'),
         reward_dir=Path(f'reward/{short_commit_id}'),

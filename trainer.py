@@ -123,6 +123,9 @@ def worker(**kwargs):
     episode_batches = kwargs['episode_batches']
     episode_steps = kwargs['episode_steps']
     checkpoint_interval = kwargs['checkpoint_interval']
+    frozen_modules = set(kwargs['frozen_modules'])
+    assert frozen_modules != {'encoder', 'actor', 'critic'}
+    assert frozen_modules != {'actor', 'critic'}
     assert checkpoint_interval > 0
     assert checkpoint_interval % episode_steps == 0
     device = kwargs['device']
@@ -141,11 +144,12 @@ def worker(**kwargs):
     update_steps = 4
     clip_range = .2
     entropy_factor = .1
-    actor_loss_factor = 1
-    critic_loss_factor = .5
+    actor_loss_factor = 1 if 'actor' not in frozen_modules else 0
+    critic_loss_factor = .5 if 'critic' not in frozen_modules else 0
     max_grad_norm = 10
     # model
     model = model_builder(maplestory.window.width, maplestory.window.height).to(device)
+    [model[module].requires_grad_(False) for module in frozen_modules]
     model.load_state_dict(model_state_dict)
     optimizer = Adam(model.parameters(), lr=learning_rate)
     def message_log(message):
@@ -171,7 +175,7 @@ def worker(**kwargs):
             done[-1] = 1
             log_prob = episode['log_prob']
             yield dict(stem=stem, state=state, action=action, reward=reward, done=done, log_prob=log_prob)
-    def process_batch_episode(model, optimizer, episode, hidden):
+    def process_batch_episode(episode, hidden):
         state = episode['state'].to(device)
         next_state = episode['next_state'].to(device)
         action = episode['action'].to(device)
@@ -304,8 +308,6 @@ def worker(**kwargs):
                     break
                 message_log(f'process_batch_episode start process_step={process_step}')
                 report, hidden = process_batch_episode(
-                    model=model,
-                    optimizer=optimizer,
                     episode=episode,
                     hidden=hidden
                 )
@@ -337,6 +339,7 @@ def worker(**kwargs):
                         episode_batches=episode_batches,
                         episode_steps=episode_steps,
                         process_step=process_step,
+                        frozen_modules=frozen_modules,
                         learning_rate=learning_rate,
                         discount_factor=discount_factor,
                         decay_factor=decay_factor,
@@ -373,6 +376,7 @@ if __name__ == '__main__':
         episode_batches=4,
         episode_steps=16,
         checkpoint_interval=4096,
+        frozen_modules={'encoder', 'actor'},
         model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
