@@ -23,7 +23,6 @@ def worker(**kwargs):
     checkpoint_interval = kwargs['checkpoint_interval']
     frozen_modules = set(kwargs['frozen_modules'])
     assert frozen_modules != {'encoder', 'actor', 'critic'}
-    assert frozen_modules != {'actor', 'critic'}
     assert checkpoint_interval > 0
     assert checkpoint_interval % episode_steps == 0
     assert process_steps % episode_steps == 0
@@ -37,7 +36,7 @@ def worker(**kwargs):
     discount_factor = .99
     decay_factor = .5
     entropy_factor = .1
-    actor_loss_factor = 1 if 'actor' not in frozen_modules else 0
+    actor_loss_factor = 1
     critic_loss_factor = .5 if 'critic' not in frozen_modules else 0
     max_grad_norm = 10
     def EpisodeIterator(group, rng):
@@ -155,6 +154,9 @@ def worker(**kwargs):
             model = builder(window.width, window.height).to(device)
             [model[module].requires_grad_(False) for module in frozen_modules]
             parameters = list(model.parameters())
+            if not parameters:
+                print(f'Skip {model_id}: no trainable parameters')
+                continue
             optimizer = Adam(parameters, lr=learning_rate)
             # 実験状態
             process_step = 0
