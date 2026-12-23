@@ -13,10 +13,10 @@ def analyzed_to_reward(analyzed):
     reward = torch.zeros(analyzed['length'], dtype=torch.float)
     #reward -= .01
     reward += torch.tensor(analyzed['picked_loot']) #[0, +]
-    #reward += torch.tensor(analyzed['effected_potion']).mul(.1) #[-.1, .1]
+    reward += torch.tensor(analyzed['effected_potion']).mul(.1) #[-.1, .1]
     reward += torch.tensor(analyzed['effected_attacking']).mul(.1) #[-.1, +]
     #reward += torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.2) #[0, .2]
-    #reward[-1] -= int(analyzed['teleported'])*.5 #[0, .5]
+    reward[-1] -= int(analyzed['teleported'])*.5 #[0, .5]
     reward[-1] -= int(analyzed['dead']) #[0, 1]
     return reward
 def xyxy_center_distance(source_xyxy, target_xyxy):
