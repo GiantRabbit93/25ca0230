@@ -6,7 +6,7 @@ from time import monotonic
 import torch
 from torch.optim import Adam
 from torch.distributions import Bernoulli, Independent
-from torch.nn.functional import mse_loss
+from torch.nn.functional import smooth_l1_loss
 from torch.nn.utils import clip_grad_norm_
 from torch.multiprocessing import Process, Event, current_process
 # tensorboard
@@ -223,7 +223,7 @@ def worker(**kwargs):
             state_feature, _ = model['encoder'](state, hidden, done)
             # critic
             value = model['critic'](state_feature).squeeze(-1)
-            critic_loss = mse_loss(value, target_value)
+            critic_loss = smooth_l1_loss(value, target_value)
             # actor
             dist = Independent(Bernoulli(logits=model['actor'](state_feature)), 1)
             log_prob = dist.log_prob(action)
