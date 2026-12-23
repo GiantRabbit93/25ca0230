@@ -140,7 +140,7 @@ def worker(**kwargs):
         return report, final_hidden
     for model_id, builder in model_builder_dict.items():
         short_frozen_name = ''.join([name[0] for name in ('encoder', 'actor', 'critic') if name in frozen_modules]) or 'n'
-        experiment_name = f'b{episode_batches}x{episode_steps}f{short_frozen_name}'
+        experiment_name = f'b{episode_batches}x{episode_steps}t{process_steps}f{short_frozen_name}'
         log_path = f'{log_dir}/{model_id}/{experiment_name}'
         print(log_path)
         with SummaryWriter(log_path) as writer:
