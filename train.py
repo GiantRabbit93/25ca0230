@@ -31,7 +31,7 @@ if __name__ == '__main__':
     parser.add_argument('--episode_batches', type=int, default=2)
     parser.add_argument('--episode_steps', type=int, default=16)
     parser.add_argument('--checkpoint_interval', type=int, default=8192)
-    parser.add_argument('--frozen_modules', choices=('encoder', 'actor', 'critic'), nargs='*', default=['encoder', 'actor'])
+    parser.add_argument('--frozen_modules', choices=('encoder', 'actor', 'critic'), nargs='*', default=['encoder'])
     parser.add_argument('--device', choices=available_device_list, default=default_device)
     args = parser.parse_args()
     if args.checkpoint_path is not None and not args.checkpoint_path.is_file():
