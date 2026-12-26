@@ -11,11 +11,11 @@ from maplestory import character, money, equipment, head, town, damage, window
 from const import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT
 def analyzed_to_reward(analyzed):
     reward = torch.zeros(analyzed['length'], dtype=torch.float)
-    #reward -= .01
+    reward -= .0001
     reward += torch.tensor(analyzed['picked_loot']) #[0, +]
     reward += torch.tensor(analyzed['effected_potion']).mul(.1) #[-.1, .1]
     reward += torch.tensor(analyzed['effected_attacking']).mul(.1) #[-.1, +]
-    #reward += torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.2) #[0, .2]
+    reward += torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.2) #[0, .2]
     reward[-1] -= int(analyzed['teleported'])*.5 #[0, .5]
     reward[-1] -= int(analyzed['dead']) #[0, 1]
     return reward
@@ -129,6 +129,8 @@ def analysis(state, action, device):
             next_hp = head.hp(state[t + 1])
             if current_hp > .9:
                 effected_potion = -1
+            elif next_hp <= current_hp:
+                effected_potion = 0
             elif next_hp > .9:
                 effected_potion = .5
             else:
