@@ -59,7 +59,7 @@ def worker(**kwargs):
             if reward_path.exists():
                 reward = torch.load(reward_path)
             else:
-                reward = analyzed_to_reward(analysis(
+                reward, _ = analyzed_to_reward(analysis(
                     state=episode['state'],
                     action=episode['action'],
                     device=device

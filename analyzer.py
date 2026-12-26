@@ -10,15 +10,31 @@ from torch.utils.tensorboard import SummaryWriter
 from maplestory import character, money, equipment, head, town, damage, window
 from const import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT
 def analyzed_to_reward(analyzed):
+    cost = -1*torch.full((analyzed['length'], ), 0.0001)
+    picked_loot = torch.tensor(analyzed['picked_loot'])
+    effected_potion = torch.tensor(analyzed['effected_potion']).mul(.1)
+    attack_hit = torch.tensor(analyzed['effected_attacking']).gt(0).mul(.2)
+    attack_miss = -1*torch.tensor(analyzed['effected_attacking']).lt(0).mul(.005)
+    discovered = torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.01)
+    discovered[1:] = discovered.cumsum(0).clamp(max=.5).diff()
+    teleported = torch.zeros(analyzed['length'])
+    teleported[-1] = -1*int(analyzed['teleported'])*.5
+    dead = torch.zeros(analyzed['length'])
+    dead[-1] = -1*int(analyzed['dead'])
+    detail = dict(
+        cost=cost,
+        picked_loot=picked_loot,
+        effected_potion=effected_potion,
+        attack_hit=attack_hit,
+        attack_miss=attack_miss,
+        discovered=discovered,
+        teleported=teleported,
+        dead=dead
+    )
     reward = torch.zeros(analyzed['length'], dtype=torch.float)
-    reward -= .0001
-    reward += torch.tensor(analyzed['picked_loot']) #[0, +]
-    reward += torch.tensor(analyzed['effected_potion']).mul(.1) #[-.1, .1]
-    reward += torch.tensor(analyzed['effected_attacking']).mul(.1) #[-.1, +]
-    reward += torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.2) #[0, .2]
-    reward[-1] -= int(analyzed['teleported'])*.5 #[0, .5]
-    reward[-1] -= int(analyzed['dead']) #[0, 1]
-    return reward
+    for value in detail.values():
+        reward += value
+    return reward, detail
 def xyxy_center_distance(source_xyxy, target_xyxy):
     if len(source_xyxy) == 0 or len(target_xyxy) == 0:
         return None
@@ -63,13 +79,13 @@ def analysis(state, action, device):
     character_xyxy_list = list()
     money_detected_list = list()
     equipment_detected_list = list()
-    damage_xyxy_list = list()
+    damage_count_list = list()
     for t in range(length):
         device_state = state[t].to(device)
         character_xyxy_list.append(character.find(device_state))
         money_detected_list.append(money.detect(device_state))
         equipment_detected_list.append(equipment.detect(device_state))
-        damage_xyxy_list.append(damage.find(device_state))
+        damage_count_list.append(damage.count(device_state))
     interpolated_character_xyxy_list = [torch.tensor([xyxy] if xyxy is not None else [], dtype=torch.float) for xyxy in xyxy_interpolate(character_xyxy_list)]
     # 拾ったゴールド
     money_xyxy_list = []
@@ -139,16 +155,15 @@ def analysis(state, action, device):
     # ポーションが使い切った
     empty_potion = head.potion_empty(device_state)
     # 有効か、無駄な攻撃
-    damage_count_list = [damage_xyxy and len(damage_xyxy) or 0 for damage_xyxy in damage_xyxy_list]
     effected_attacking_list = list()
     attack_effecting_scope = 4
     damage_count_per_monster = 3
     for t in range(length - 1):
         effected_attacking = 0
         if action[t, ATTACK]:
-            effected_damage_sum = sum(damage_count_list[t:t+attack_effecting_scope])
+            effected_damage_sum = sum(damage_count_list[t+1:t+1+attack_effecting_scope])
             if effected_damage_sum > 0:
-                effected_attacking = ceil(effected_damage_sum/attack_effecting_scope/damage_count_per_monster)
+                effected_attacking = effected_damage_sum/attack_effecting_scope/damage_count_per_monster
             else:
                 effected_attacking = -1
         effected_attacking_list.append(effected_attacking)
@@ -171,14 +186,15 @@ def analysis(state, action, device):
     discovered_area_difference_list = list()
     discovered = torch.zeros(window.height, window.width, dtype=torch.bool)
     last_discovered = torch.zeros(window.height, window.width, dtype=torch.bool)
-    for t in range(length - 1):
+    for t in range(length):
         discovered_area_difference = 0
         if len(interpolated_character_xyxy_list[t]) > 0:
             min_x, min_y, max_x, max_y = interpolated_character_xyxy_list[t][0].int().cpu().tolist()
             discovered[min_y:max_y, min_x:max_x] = True
             discovered_area_difference = (discovered.sum() - last_discovered.sum()).item()
             last_discovered[:] = discovered
-        discovered_area_difference_list.append(discovered_area_difference)
+        if t > 0:
+            discovered_area_difference_list.append(discovered_area_difference)
     # 帰還しよう最初のステップ
     if action[:, TELEPORT].any():
         first_teleporting_step = action[:, TELEPORT].int().argmax().item()
@@ -261,7 +277,7 @@ def worker(**kwargs):
                     +' '+f'dead={analyzed['dead']}'
                     +' '+f'teleported={analyzed['teleported']}'
                 )
-                reward = analyzed_to_reward(analyzed)
+                reward, reward_detail = analyzed_to_reward(analyzed)
                 kwargs['output_episode_queue'].put(dict(
                     stem=episode['stem'],
                     state=episode['state'],
@@ -279,6 +295,8 @@ def worker(**kwargs):
                 writer.add_scalars('analyzer/dead', {str(worker_id):analyzed['dead']}, worker_steps)
                 writer.add_scalars('analyzer/teleported', {str(worker_id):analyzed['teleported']}, worker_steps)
                 writer.add_scalars('analyzer/first_teleporting_step', {str(worker_id):analyzed['first_teleporting_step']}, worker_steps)
+                for key, value in reward_detail.items():
+                    writer.add_scalars(f'reward/{key}', {str(worker_id):value.sum()}, worker_steps)
         message_log(f'stopping analyzer process')
     main()
 if __name__ == '__main__':
@@ -286,11 +304,12 @@ if __name__ == '__main__':
     from pathlib import Path
     # torch
     from torch.multiprocessing import Queue, Process
+    torch.multiprocessing.set_start_method('spawn') #PyTorch初期化後のforkで子プロセスがデッドロックするのを避けるため、spawnを使う
     device = torch.device('cpu')
     environment_episode_queue = Queue()
     analyzed_episode_queue = Queue()
     message_queue = Queue()
-    stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('train').glob('episode-*.pth'))]
+    stem_list = [path.stem.replace(r'episode-', '', 1) for path in sorted(Path('episode/train').glob('episode-*.pth'))]
 
     analyzer_process = Process(target=worker, kwargs=dict(
         input_episode_queue=environment_episode_queue,
@@ -302,7 +321,7 @@ if __name__ == '__main__':
     try:
         analyzer_process.start()
         for stem in stem_list[:3]:
-            episode_path = f'train/episode-{stem}.pth'
+            episode_path = f'episode/train/episode-{stem}.pth'
             print(episode_path)
             episode = torch.load(episode_path)
             dummy_log_prob = torch.randn(len(episode['action']))
