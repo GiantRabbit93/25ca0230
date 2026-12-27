@@ -12,9 +12,10 @@ from const import LEFT, RIGHT, ATTACK, JUMP, PICKUP, POTION, TELEPORT
 def analyzed_to_reward(analyzed):
     cost = -1*torch.full((analyzed['length'], ), 0.0001)
     picked_loot = torch.tensor(analyzed['picked_loot'])
-    effected_potion = torch.tensor(analyzed['effected_potion']).mul(.1)
-    attack_hit = torch.tensor(analyzed['effected_attacking']).gt(0).mul(.2)
-    attack_miss = -1*torch.tensor(analyzed['effected_attacking']).lt(0).mul(.005)
+    potion_effected = torch.tensor(analyzed['potion_effecting']).gt(0).mul(.01)
+    potion_wasted = -1*torch.tensor(analyzed['potion_effecting']).lt(0).mul(.01)
+    attack_hit = torch.tensor(analyzed['attack_effecting']).gt(0).mul(.02)
+    attack_miss = -1*torch.tensor(analyzed['attack_effecting']).lt(0).mul(.002)
     discovered = torch.tensor(analyzed['discovered_area_difference']).div(1000).clamp(0, 1).mul(.01)
     discovered[1:] = discovered.cumsum(0).clamp(max=.5).diff()
     teleported = torch.zeros(analyzed['length'])
@@ -24,7 +25,8 @@ def analyzed_to_reward(analyzed):
     detail = dict(
         cost=cost,
         picked_loot=picked_loot,
-        effected_potion=effected_potion,
+        potion_effected=potion_effected,
+        potion_wasted=potion_wasted,
         attack_hit=attack_hit,
         attack_miss=attack_miss,
         discovered=discovered,
@@ -137,36 +139,36 @@ def analysis(state, action, device):
     # 転送した
     teleported = in_town and head.portal_scroll_empty(device_state)
     # 有効か、無駄な回復
-    effected_potion_list = list()
+    potion_effecting_list = list()
     for t in range(length - 1):
-        effected_potion = 0
+        potion_effecting = 0
         if action[t, POTION]:
             current_hp = head.hp(state[t])
             next_hp = head.hp(state[t + 1])
             if current_hp > .9:
-                effected_potion = -1
+                potion_effecting = -1
             elif next_hp <= current_hp:
-                effected_potion = 0
+                potion_effecting = 0
             elif next_hp > .9:
-                effected_potion = .5
+                potion_effecting = .5
             else:
-                effected_potion = 1
-        effected_potion_list.append(effected_potion)
+                potion_effecting = 1
+        potion_effecting_list.append(potion_effecting)
     # ポーションが使い切った
     empty_potion = head.potion_empty(device_state)
     # 有効か、無駄な攻撃
-    effected_attacking_list = list()
+    attack_effecting_list = list()
     attack_effecting_scope = 4
     damage_count_per_monster = 3
     for t in range(length - 1):
-        effected_attacking = 0
+        attack_effecting = 0
         if action[t, ATTACK]:
             effected_damage_sum = sum(damage_count_list[t+1:t+1+attack_effecting_scope])
             if effected_damage_sum > 0:
-                effected_attacking = effected_damage_sum/attack_effecting_scope/damage_count_per_monster
+                attack_effecting = effected_damage_sum/attack_effecting_scope/damage_count_per_monster
             else:
-                effected_attacking = -1
-        effected_attacking_list.append(effected_attacking)
+                attack_effecting = -1
+        attack_effecting_list.append(attack_effecting)
     # 有効か、無効な移動
     effected_moving_list = list()
     for t in range(length - 1):
@@ -207,9 +209,9 @@ def analysis(state, action, device):
         dead=dead,
         teleported=teleported,
         picked_loot=picked_loot_list,
-        effected_potion=effected_potion_list,
+        potion_effecting=potion_effecting_list,
         empty_potion=empty_potion,
-        effected_attacking=effected_attacking_list,
+        attack_effecting=attack_effecting_list,
         effected_moving=effected_moving_list,
         discovered_area_difference=discovered_area_difference_list,
         first_teleporting_step=first_teleporting_step,
@@ -260,20 +262,20 @@ def worker(**kwargs):
                 )
                 state_len = len(episode['state'])
                 picked_loot_sum = sum(analyzed['picked_loot'])
-                effected_attacking_sum = sum(analyzed['effected_attacking'])
+                attack_effecting_sum = sum(analyzed['attack_effecting'])
                 effected_moving_sum = sum(analyzed['effected_moving'])
                 discovered_area_difference_sum = sum(analyzed['discovered_area_difference'])
-                effected_potion_sum = sum(analyzed['effected_potion'])
+                potion_effecting_sum = sum(analyzed['potion_effecting'])
                 message_log(
                     f'episode analyzed'
                     +' '+f'episode.worker_id={episode['worker_id']}'
                     +' '+f'episode.stem={episode['stem']}'
                     +' '+f'state_len={state_len}'
                     +' '+f'picked_loot_sum={picked_loot_sum}'
-                    +' '+f'effected_attacking_sum={effected_attacking_sum}'
+                    +' '+f'attack_effecting_sum={attack_effecting_sum}'
                     +' '+f'effected_moving_sum={effected_moving_sum}'
                     +' '+f'discovered_area_difference_sum={discovered_area_difference_sum}'
-                    +' '+f'effected_potion_sum={effected_potion_sum}'
+                    +' '+f'potion_effecting_sum={potion_effecting_sum}'
                     +' '+f'dead={analyzed['dead']}'
                     +' '+f'teleported={analyzed['teleported']}'
                 )
@@ -288,10 +290,10 @@ def worker(**kwargs):
                 ))
                 writer.add_scalars('analyzer/state_len', {str(worker_id):state_len}, worker_steps)
                 writer.add_scalars('analyzer/picked_loot_sum', {str(worker_id):picked_loot_sum}, worker_steps)
-                writer.add_scalars('analyzer/effected_attacking_sum', {str(worker_id):effected_attacking_sum}, worker_steps)
+                writer.add_scalars('analyzer/attack_effecting_sum', {str(worker_id):attack_effecting_sum}, worker_steps)
                 writer.add_scalars('analyzer/effected_moving_sum', {str(worker_id):effected_moving_sum}, worker_steps)
                 writer.add_scalars('analyzer/discovered_area_difference_sum', {str(worker_id):discovered_area_difference_sum}, worker_steps)
-                writer.add_scalars('analyzer/effected_potion_sum', {str(worker_id):effected_potion_sum}, worker_steps)
+                writer.add_scalars('analyzer/potion_effecting_sum', {str(worker_id):potion_effecting_sum}, worker_steps)
                 writer.add_scalars('analyzer/dead', {str(worker_id):analyzed['dead']}, worker_steps)
                 writer.add_scalars('analyzer/teleported', {str(worker_id):analyzed['teleported']}, worker_steps)
                 writer.add_scalars('analyzer/first_teleporting_step', {str(worker_id):analyzed['first_teleporting_step']}, worker_steps)
