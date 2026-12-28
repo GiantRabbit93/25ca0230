@@ -34,7 +34,7 @@ def worker(**kwargs):
     model_builder_dict = kwargs['model_builder_dict']
     learning_rate = .000_01
     discount_factor = .99
-    decay_factor = .5
+    decay_factor = 1
     entropy_factor = .1
     actor_loss_factor = 1
     critic_loss_factor = .5 if 'critic' not in frozen_modules else 0

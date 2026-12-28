@@ -15,6 +15,7 @@ from .dwcnn128_gru128 import build as dwcnn128_gru128
 from .dwcnn128_p4x6gru128_linear128 import build as dwcnn128_p4x6gru128_linear128
 from .dwcnn128p4x6_gru128 import build as dwcnn128p4x6_gru128
 from .dwcnn128p4x6_gru128_linear128 import build as dwcnn128p4x6_gru128_linear128
+from .dwcnn128p4x6linear128_gru128 import build as dwcnn128p4x6linear128_gru128
 from .dwcnn128_gru64 import build as dwcnn128_gru64
 from .dwcnn128p4x6_gru64 import build as dwcnn128p4x6_gru64
 from .dwcnn128 import build as dwcnn128
@@ -53,6 +54,7 @@ builder_dict = dict(
     dwcnn128_p4x6gru128_linear128=dwcnn128_p4x6gru128_linear128,
     dwcnn128p4x6_gru128=dwcnn128p4x6_gru128,
     dwcnn128p4x6_gru128_linear128=dwcnn128p4x6_gru128_linear128,
+    dwcnn128p4x6linear128_gru128=dwcnn128p4x6linear128_gru128,
     dwcnn128p4x6_gru64=dwcnn128p4x6_gru64,
     dwcnn128=dwcnn128,
     dwcnn64_gru256=dwcnn64_gru256,

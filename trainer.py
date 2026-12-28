@@ -140,13 +140,13 @@ def worker(**kwargs):
     process_step = 0
     learning_rate = .000_01
     discount_factor = .99
-    decay_factor = .5
-    update_steps = 4
-    clip_range = .2
-    entropy_factor = .1
+    decay_factor = .95
+    update_steps = 2
+    clip_range = .1
+    entropy_factor = .001
     actor_loss_factor = 1 if 'actor' not in frozen_modules else 0
     critic_loss_factor = .5 if 'critic' not in frozen_modules else 0
-    max_grad_norm = 10
+    max_grad_norm = 1
     # model
     model = model_builder(maplestory.window.width, maplestory.window.height).to(device)
     [model[module].requires_grad_(False) for module in frozen_modules]
