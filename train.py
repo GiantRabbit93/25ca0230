@@ -17,6 +17,7 @@ from models import builder_dict as model_builder_dict
 from environment import worker as environemnt_worker
 from analyzer import worker as analyzer_worker
 from trainer import worker as trainer_worker
+from lib import short_frozen_name, checkpoint_name
 if __name__ == '__main__':
     available_device_list = ['cpu']
     default_device = 'cpu'
@@ -57,23 +58,19 @@ if __name__ == '__main__':
     stop = Event()
     model = model_builder(maplestory.window.width, maplestory.window.height)
     if args.checkpoint_path is None:
-        checkpoint_id = 'random'
+        start_name = 'initial'
+        model_process_step = 0
     else:
         checkpoint = torch.load(args.checkpoint_path, map_location='cpu')
+        assert model_id == checkpoint['model_id']
         model.load_state_dict(checkpoint['model_state_dict'])
-        checkpoint_id = '{}-{}x{}f{}-{}'.format(
-            checkpoint['commit_id'][:7],
-            checkpoint['episode_batches'],
-            checkpoint['episode_steps'],
-            ''.join([name[0] for name in ('encoder', 'actor', 'critic') if name in checkpoint['frozen_modules']]) or 'n',
-            checkpoint['process_step']
-        )
+        start_name = checkpoint_name(checkpoint)
+        model_process_step = checkpoint['model_process_step']
     episode_batches = args.episode_batches
     episode_steps = args.episode_steps
     checkpoint_interval = args.checkpoint_interval
-    short_frozen_name = ''.join([name[0] for name in ('encoder', 'actor', 'critic') if name in args.frozen_modules]) or 'n'
-    log_dir = Path(f'log/{short_commit_id}/train/{model_id}/{checkpoint_id}/b{episode_batches}x{episode_steps}f{short_frozen_name}/')
-    checkpoint_dir = Path(f'checkpoint/{short_commit_id}/train/{model_id}/{checkpoint_id}/b{episode_batches}x{episode_steps}f{short_frozen_name}/')
+    log_dir = Path(f'log/{short_commit_id}/train/{model_id}/{start_name}/b{episode_batches}x{episode_steps}f{short_frozen_name(args.frozen_modules)}/')
+    checkpoint_dir = Path(f'checkpoint/{short_commit_id}/train/{model_id}/{start_name}/b{episode_batches}x{episode_steps}f{short_frozen_name(args.frozen_modules)}/')
     model_state_dict = {key: value.clone().share_memory_() for key, value in model.state_dict().items()}
     environment_episode_queue = Queue(maxsize=2)
     analyzed_episode_queue = Queue(maxsize=2)
@@ -118,8 +115,10 @@ if __name__ == '__main__':
         device=args.device,
         episode_batches=episode_batches,
         episode_steps=episode_steps,
+        model_process_step=model_process_step,
         checkpoint_interval=checkpoint_interval,
         frozen_modules=args.frozen_modules,
+        model_id=model_id,
         model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,

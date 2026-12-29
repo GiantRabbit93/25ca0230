@@ -13,6 +13,7 @@ from torch.utils.tensorboard import SummaryWriter
 from maplestory import window
 from analyzer import analysis, analyzed_to_reward
 from trainer import EpisodeBatchIterator, generalized_advantage_estimate
+from lib import short_frozen_name, checkpoint_name
 def worker(**kwargs):
     model_seed = 0
     episode_seed = 0
@@ -32,6 +33,7 @@ def worker(**kwargs):
     log_dir = kwargs['log_dir']
     checkpoint_dir = kwargs['checkpoint_dir']
     model_builder_dict = kwargs['model_builder_dict']
+    resume_checkpoint_dict = kwargs['resume_checkpoint_dict'] or dict()
     learning_rate = .000_01
     discount_factor = .99
     decay_factor = 1
@@ -139,29 +141,38 @@ def worker(**kwargs):
                 _, final_hidden = model['encoder'](state, hidden, done)
         return report, final_hidden
     for model_id, builder in model_builder_dict.items():
-        short_frozen_name = ''.join([name[0] for name in ('encoder', 'actor', 'critic') if name in frozen_modules]) or 'n'
-        experiment_name = f'b{episode_batches}x{episode_steps}t{process_steps}f{short_frozen_name}'
-        log_path = f'{log_dir}/{model_id}/{experiment_name}'
+        # episode
+        train_episode_iter = EpisodeIterator('train', Random(episode_seed))
+        train_batch_episode_iter = EpisodeBatchIterator(train_episode_iter, episode_batches, episode_steps)
+        evaluate_episode_iter = EpisodeIterator('evaluate', Random(episode_seed))
+        evaluate_batch_episode_iter = EpisodeBatchIterator(evaluate_episode_iter, episode_batches, episode_steps)
+        # model
+        torch.manual_seed(model_seed)
+        model = builder(window.width, window.height).to(device)
+        [model[module].requires_grad_(False) for module in frozen_modules]
+        parameters = list(model.parameters())
+        if not parameters:
+            print(f'Skip {model_id}: no trainable parameters')
+            continue
+        optimizer = Adam(parameters, lr=learning_rate)
+        # 実験状態
+        process_step = 0
+        model_process_step = 0
+        train_hidden = None
+        evaluate_hidden = None
+        start_name = 'initial'
+        if resume_checkpoint_dict.get(model_id) is not None:
+            resume_checkpoint = torch.load(resume_checkpoint_dict[model_id], map_location=device)
+            assert resume_checkpoint['model_id'] == model_id
+            model.load_state_dict(resume_checkpoint['model_state_dict'])
+            optimizer.load_state_dict(resume_checkpoint['optimizer_state_dict'])
+            start_name = checkpoint_name(resume_checkpoint)
+            model_process_step = resume_checkpoint['model_process_step']
+        # 実験名
+        experiment_name = f'b{episode_batches}x{episode_steps}t{process_steps}f{short_frozen_name(frozen_modules)}'
+        log_path = f'{log_dir}/{model_id}/{start_name}/{experiment_name}'
         print(log_path)
         with SummaryWriter(log_path) as writer:
-            # episode
-            train_episode_iter = EpisodeIterator('train', Random(episode_seed))
-            train_batch_episode_iter = EpisodeBatchIterator(train_episode_iter, episode_batches, episode_steps)
-            evaluate_episode_iter = EpisodeIterator('evaluate', Random(episode_seed))
-            evaluate_batch_episode_iter = EpisodeBatchIterator(evaluate_episode_iter, episode_batches, episode_steps)
-            # model
-            torch.manual_seed(model_seed)
-            model = builder(window.width, window.height).to(device)
-            [model[module].requires_grad_(False) for module in frozen_modules]
-            parameters = list(model.parameters())
-            if not parameters:
-                print(f'Skip {model_id}: no trainable parameters')
-                continue
-            optimizer = Adam(parameters, lr=learning_rate)
-            # 実験状態
-            process_step = 0
-            train_hidden = None
-            evaluate_hidden = None
             while process_step < process_steps:
                 # train
                 train_episode = next(train_batch_episode_iter)
@@ -188,6 +199,7 @@ def worker(**kwargs):
                 writer.add_scalar('memory/allocated', torch.cuda.memory_allocated(), process_step)
                 writer.add_scalar('memory/reserved', torch.cuda.memory_reserved(), process_step)
                 process_step += episode_steps
+                model_process_step += episode_steps
                 # プロット
                 print(
                     f'model_id={model_id}'
@@ -195,9 +207,10 @@ def worker(**kwargs):
                     +' '+f'evaluate/actor_loss={evaluate_report['actor_loss']:.4f}'
                 )
                 if process_step % checkpoint_interval == 0 or process_step == process_steps:
-                    checkpoint_path = Path(f'{checkpoint_dir}/{model_id}/{experiment_name}/checkpoint-{process_step}.pth')
+                    checkpoint_path = Path(f'{checkpoint_dir}/{model_id}/{start_name}/{experiment_name}/checkpoint-{process_step}.pth')
                     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
                     torch.save(dict(
+                        task='imitate',
                         commit_id=commit_id,
                         model_id=model_id,
                         model_seed=model_seed,
@@ -206,6 +219,7 @@ def worker(**kwargs):
                         episode_steps=episode_steps,
                         process_steps=process_steps,
                         process_step=process_step,
+                        model_process_step=model_process_step,
                         frozen_modules=frozen_modules,
                         learning_rate=learning_rate,
                         discount_factor=discount_factor,
@@ -234,5 +248,6 @@ if __name__ == '__main__':
         reward_dir=Path(f'reward/{short_commit_id}'),
         log_dir=Path(f'log/{short_commit_id}/imitate'),
         checkpoint_dir=Path(f'checkpoint/{short_commit_id}/imitate'),
-        model_builder_dict=models.builder_dict
+        model_builder_dict=models.builder_dict,
+        resume_checkpoint_dict=None
     )

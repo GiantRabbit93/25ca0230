@@ -129,6 +129,7 @@ def worker(**kwargs):
     assert checkpoint_interval > 0
     assert checkpoint_interval % episode_steps == 0
     device = kwargs['device']
+    model_id = kwargs['model_id']
     model_builder = kwargs['model_builder']
     model_state_lock = kwargs['model_state_lock']
     model_state_dict = kwargs['model_state_dict']
@@ -138,6 +139,7 @@ def worker(**kwargs):
     log_dir = kwargs['log_dir']
     checkpoint_dir = kwargs['checkpoint_dir']
     process_step = 0
+    model_process_step = kwargs['model_process_step']
     learning_rate = .000_01
     discount_factor = .99
     decay_factor = .95
@@ -257,7 +259,7 @@ def worker(**kwargs):
             _, final_hidden = model['encoder'](state, hidden, done)
         return report, final_hidden
     def resume():
-        nonlocal process_step
+        nonlocal process_step, model_process_step
         checkpoint_path = checkpoint_dir.joinpath('checkpoint.pth')
         if not checkpoint_path.exists():
             message_log(f'checkpoint not found checkpoint_path={checkpoint_path}')
@@ -287,13 +289,15 @@ def worker(**kwargs):
             model_state_version.value = monotonic()
 
         process_step = checkpoint['process_step']
+        model_process_step = checkpoint['model_process_step']
         message_log(
             f'checkpoint resumed'
             +f' checkpoint_path={checkpoint_path}'
             +f' process_step={process_step}'
+            +f' model_process_step={model_process_step}'
         )
     def main():
-        nonlocal process_step
+        nonlocal process_step, model_process_step
         message_log(f'starting trainer process')
         resume()
         # episode
@@ -330,15 +334,19 @@ def worker(**kwargs):
                 writer.add_scalar('trainer/entropy_mean', sum(report['entropy'])/update_steps, process_step)
                 writer.add_scalar('trainer/unclipped_grad_norm_mean', sum(report['unclipped_grad_norm'])/update_steps, process_step)
                 process_step += episode_steps
+                model_process_step += episode_steps
                 # checkpoint
                 if process_step % checkpoint_interval == 0:
                     checkpoint_dir.mkdir(parents=True, exist_ok=True)
                     checkpoint_path = checkpoint_dir.joinpath('checkpoint.pth')
                     checkpoint = dict(
+                        task='train',
+                        model_id=model_id,
                         commit_id=commit_id,
                         episode_batches=episode_batches,
                         episode_steps=episode_steps,
                         process_step=process_step,
+                        model_process_step=model_process_step,
                         frozen_modules=frozen_modules,
                         learning_rate=learning_rate,
                         discount_factor=discount_factor,
@@ -375,8 +383,10 @@ if __name__ == '__main__':
         device=torch.device('cpu'),
         episode_batches=4,
         episode_steps=16,
+        model_process_step=0,
         checkpoint_interval=4096,
         frozen_modules={'encoder', 'actor'},
+        model_id='dwcnn128',
         model_builder=model_builder,
         model_state_dict=model_state_dict,
         model_state_lock=model_state_lock,
